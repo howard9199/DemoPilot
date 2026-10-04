@@ -12,8 +12,10 @@ export const OVERLAY_INIT_SCRIPT = `(() => {
   if (window.__dp) return;
   const dp = { events: [], markerEnd: null, cursor: null };
   window.__dp = dp;
+  // window.__dpHideCursor = true: no drawn cursor or click pulse (post-production
+  // draws a vector cursor instead); the sync marker and event log still work.
   const install = () => {
-    if (document.getElementById('__dp_cursor')) return;
+    if (window.__dpHideCursor || document.getElementById('__dp_cursor')) return;
     const c = document.createElement('div');
     c.id = '__dp_cursor';
     c.style.cssText = 'position:fixed;left:0;top:0;width:28px;height:28px;z-index:2147483646;pointer-events:none;transform:translate(960px,600px);will-change:transform;';
@@ -21,7 +23,7 @@ export const OVERLAY_INIT_SCRIPT = `(() => {
     document.documentElement.appendChild(c);
     dp.cursor = c;
   };
-  const move = (x, y) => { install(); dp.cursor.style.transform = 'translate(' + (x - 3) + 'px,' + (y - 2) + 'px)'; };
+  const move = (x, y) => { install(); if (!dp.cursor) return; dp.cursor.style.transform = 'translate(' + (x - 3) + 'px,' + (y - 2) + 'px)'; };
   const pulse = (x, y) => {
     const d = document.createElement('div');
     const r = ${PULSE_DOT_RADIUS};
@@ -37,7 +39,7 @@ export const OVERLAY_INIT_SCRIPT = `(() => {
   window.addEventListener('mousemove', (e) => move(e.clientX, e.clientY), true);
   window.addEventListener('mousedown', (e) => {
     dp.events.push({ type: 'mousedown', t: performance.now(), x: e.clientX, y: e.clientY });
-    pulse(e.clientX, e.clientY);
+    if (!window.__dpHideCursor) pulse(e.clientX, e.clientY);
   }, true);
   dp.mark = () => new Promise((resolve) => {
     const m = document.createElement('div');

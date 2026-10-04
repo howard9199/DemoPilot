@@ -26,11 +26,14 @@ export type RecordSceneInput = {
   outDir: string; // scene directory
   storageStatePath?: string; // saved login state to reuse
   deviceScaleFactor?: number;
+  // "page": draw a cursor and click pulse inside the page (M1).
+  // "none": draw nothing; post-production renders a vector cursor (M3).
+  cursor?: "page" | "none";
 };
 
 export type RecordSceneResult = { videoPath: string; rawVideoPath: string; clickLogPath: string; clickLog: ClickLog };
 
-type RawEvent = Omit<ClickEvent, "tMs" | "typingEndMs"> & { tRaw: number; typingEndRaw?: number };
+type RawEvent = Omit<ClickEvent, "tMs" | "typingEndMs" | "moveStartMs"> & { tRaw: number; typingEndRaw?: number; moveStartRaw?: number };
 
 export async function recordScene(input: RecordSceneInput): Promise<RecordSceneResult> {
   const { script, outDir } = input;
@@ -44,6 +47,7 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
   const spans: RawSpan[] = [];
   let markerEndPage = 0;
   let actionsEndRaw = 0;
+  let cursorStart = { x: 0, y: 0 };
   try {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
@@ -52,8 +56,12 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
       locale: "en-US",
       colorScheme: "light",
       storageState: input.storageStatePath,
-      recordVideo: { dir: tmpVideoDir, size: script.viewport },
+      recordVideo: {
+        dir: tmpVideoDir,
+        size: { width: script.viewport.width * (input.deviceScaleFactor ?? 1), height: script.viewport.height * (input.deviceScaleFactor ?? 1) },
+      },
     });
+    if (input.cursor === "none") await context.addInitScript("window.__dpHideCursor = true;");
     await context.addInitScript(OVERLAY_INIT_SCRIPT);
     const page = await context.newPage();
     await page.goto(script.startUrl, { waitUntil: "load" });
@@ -72,6 +80,7 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
     await page.waitForTimeout(300);
 
     const cursor = { x: script.viewport.width * 0.62, y: script.viewport.height * 0.62 };
+    cursorStart = { ...cursor };
     await page.mouse.move(cursor.x, cursor.y);
     markerEndPage = await page.evaluate(() => (window as any).__dp.mark());
     const nowRaw = async () => (await page.evaluate(() => performance.now())) - markerEndPage;
@@ -92,15 +101,17 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
         }
         case "hover": {
           const found = await locateBox(page, step.target);
+          const moveStartRaw = await nowRaw();
           const box = await glideTo(page, cursor, found.locator, found.box);
           const matchedBy = found.matchedBy;
-          rawEvents.push({ kind: "hover", tRaw: await nowRaw(), x: cursor.x, y: cursor.y, rect: rect(box), matchedBy });
+          rawEvents.push({ kind: "hover", tRaw: await nowRaw(), moveStartRaw, x: cursor.x, y: cursor.y, rect: rect(box), matchedBy });
           if (step.afterMs) await page.waitForTimeout(step.afterMs);
           break;
         }
         case "click":
         case "type": {
           const found = await locateBox(page, step.target);
+          const moveStartRaw = await nowRaw();
           const box = await glideTo(page, cursor, found.locator, found.box);
           const matchedBy = found.matchedBy;
           const before = await page.evaluate(() => (window as any).__dp.events.length);
@@ -118,6 +129,7 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
             rect: rect(box),
             group: step.group,
             matchedBy,
+            moveStartRaw,
           };
           if (step.kind === "type") {
             await page.waitForTimeout(150);
@@ -161,12 +173,15 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
     syncMarkerMs,
     durationMs,
     events: rawEvents.map((e) => {
-      const { tRaw, typingEndRaw, ...rest } = e;
+      const { tRaw, typingEndRaw, moveStartRaw, ...rest } = e;
       const out: ClickEvent = { ...rest, tMs: Math.round(mapRawToOutput(tRaw, spans)) };
       if (typingEndRaw !== undefined) out.typingEndMs = Math.round(mapRawToOutput(typingEndRaw, spans));
+      if (moveStartRaw !== undefined) out.moveStartMs = Math.max(0, Math.round(mapRawToOutput(moveStartRaw, spans)));
       return out;
     }),
     speedSegments: outputSegments(spans),
+    deviceScaleFactor: input.deviceScaleFactor ?? 1,
+    cursorStart,
   };
   const clickLogPath = path.join(outDir, "clicks.json");
   await fs.writeFile(clickLogPath, JSON.stringify(clickLog, null, 2));
@@ -174,7 +189,7 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
 }
 
 // Resolves once no DOM mutation happened for quietMs (or after maxMs).
-async function waitForDomQuiet(page: Page, quietMs: number, maxMs: number): Promise<void> {
+export async function waitForDomQuiet(page: Page, quietMs: number, maxMs: number): Promise<void> {
   // Passed as a string: tsx/esbuild helpers (e.g. __name) do not exist in the page.
   await page.evaluate(`new Promise((resolve) => {
     let timer = null, cap = null, obs = null;
@@ -192,7 +207,7 @@ async function waitForDomQuiet(page: Page, quietMs: number, maxMs: number): Prom
 }
 
 // Resolves once `count` consecutive screenshots are identical (or after maxMs).
-async function waitForVisualQuiet(page: Page, count: number, intervalMs: number, maxMs: number): Promise<void> {
+export async function waitForVisualQuiet(page: Page, count: number, intervalMs: number, maxMs: number): Promise<void> {
   const deadline = Date.now() + maxMs;
   let prev: Buffer | null = null;
   let same = 0;
@@ -344,7 +359,7 @@ async function trimAndRetime(src: string, dst: string, syncMs: number, spans: Ra
     `${catLabel}fps=${OUTPUT_FPS}:round=down,tpad=stop_mode=clone:stop_duration=30,trim=end=${(targetMs / 1000).toFixed(3)},setpts=PTS-STARTPTS[v]`;
   await runOk("ffmpeg", [
     "-y", "-v", "error", "-i", src, "-filter_complex", filter, "-map", "[v]", "-r", String(OUTPUT_FPS), "-fps_mode", "cfr",
-    "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", dst,
+    "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", dst,
   ]);
   return (await probeVideo(dst)).durationMs;
 }

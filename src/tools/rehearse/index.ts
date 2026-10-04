@@ -7,6 +7,7 @@ import { chromium } from "playwright";
 import { ActionScriptSchema, type ActionScript } from "../../schemas/index.js";
 import { waitForTarget } from "../browser/locate.js";
 import { mapRawToOutput, speedSpanFor, type RawSpan } from "../recorder/timeline.js";
+import { waitForDomQuiet, waitForVisualQuiet } from "../recorder/index.js";
 
 export type RehearsalStep = {
   index: number;
@@ -54,7 +55,11 @@ export async function rehearseActionScript(
     const page = await context.newPage();
     await page.goto(script.startUrl, { waitUntil: "load", timeout: 45000 });
     await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
-    await page.waitForTimeout(1000);
+    // Settle exactly like the recorder does before its sync marker.
+    const first = script.steps.find((x) => x.kind !== "pause");
+    if (first && "target" in first) await waitForTarget(page, first.target, { timeoutMs: 30000 }).catch(() => null);
+    await waitForDomQuiet(page, 800, 10000);
+    await waitForVisualQuiet(page, 3, 250, 10000);
     t0 = Date.now();
     for (const [i, step] of script.steps.entries()) {
       const start = Date.now() - t0;

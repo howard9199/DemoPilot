@@ -10,6 +10,7 @@ report in `REPORT.md`.
 | Milestone | What works |
 | --- | --- |
 | M1 minimal pipeline | Hand-written storyboard + action scripts → preflight, TTS with word timestamps, headless screen recording with click log and sync marker, subtitles, Remotion compose, quality checks, resumable state machine |
+| M3 visuals and quality | Automatic camera from the click log, vector cursor and window background; Motion Designer (brand-based style, title / transition / image scenes); programmatic checks plus a Reviewer agent at rehearsal, scene and rough-cut level with send-back to the producing agent; per-scene render cache |
 | M2 content automation | `demopilot auto <project-dir>`: Analyst, Deployer, Director and Operator agents (Claude Agent SDK) read the project, deploy it in place, plan the storyboard and write rehearsed action scripts; the project folder is protected by source snapshots |
 
 ## Requirements
@@ -49,6 +50,10 @@ docker build -t demopilot-render:1 -f docker/render.Dockerfile docker
 # Acceptance checks: click-log vs. pixel timing, scene-length spread across runs
 ./bin/demopilot.mjs verify <run-id> [<run-id> ...]
 
+# M3 acceptance checks for an auto run, and the render-cache test
+npx tsx scripts/verify-m3.ts <run-id>
+npx tsx scripts/test-render-cache.ts <run-id>
+
 # Unit tests and type check
 pnpm test
 pnpm typecheck
@@ -83,6 +88,8 @@ plugin). Tools are in-process MCP servers (`src/mcp/`).
 | Deployer | Read, Glob, Grep | `shell` (guarded), `browser` | `deployment.json`, login state |
 | Director | Read | `browser` | `storyboard.json` |
 | Operator | Read | `browser`, `rehearse` | `scenes/<id>/action-script.json` |
+| Motion Designer | Read | `motion` (preview stills) | `style.json`, `scenes/<id>/motion.json` |
+| Reviewer | Read | `review` (extract frames) | `review-*.json` |
 
 Safety rails: agents cannot read `.env` files or keys (a PreToolUse hook),
 shell output is masked with the values from `.env` files, the shell guard blocks
@@ -121,6 +128,8 @@ src/
   schemas/            zod schemas for every JSON format
   tools/
     preflight/        environment checks with fixes
+    camera/           camera keyframes and cursor path from the click log
+    review/           frame extraction and contact sheets
     guard/            source snapshot / diff / restore for the project folder
     shell/            guarded shell, background processes, secret masking
     rehearse/         replays an action script with screenshots, no recording
@@ -128,10 +137,10 @@ src/
     recorder/         Playwright recording, click log, sync marker, retiming
     tts/              Fish Audio TTS with timestamps, word alignment
     subtitles/        cue grouping and line wrapping, WebVTT
-    compose/          Remotion render (runs in Docker)
+    compose/          Remotion render (runs in Docker), per-scene clips and render cache
     measure/          duration/subtitle checks, click-sync verification
-  remotion/           Remotion composition
-agents/<name>/        prompts and skills (analyst, deployer, director, operator)
+  remotion/           Remotion compositions (DemoVideo for M1, SceneClip + Assembly for M3)
+agents/<name>/        prompts and skills (analyst, deployer, director, operator, motion-designer, reviewer)
 fixtures/badmintongpt/
 test-apps/notes-app/
 scripts/              one-off verification scripts

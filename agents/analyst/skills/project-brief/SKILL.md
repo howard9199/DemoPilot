@@ -22,4 +22,4 @@ description: Field-by-field guidance for the project brief and asset list output
 # Asset list
 
 - `images`: logos, product screenshots, diagrams that could appear in a video. Skip favicons smaller than 64 px, test fixtures and vendor assets. `id` is a slug, `source` is "project", `purpose` e.g. "primary logo", "horizontal lockup", "architecture diagram".
-- `brand`: leave `colors` and `fonts` empty unless you are sure (a later stage extracts them); you may add notes.
+- `brand`: `colors` — 3 to 6 `#rrggbb` values, most important first (primary brand color, secondary, background, text); take them from the logo and the theme, not from screenshots of third-party content. `fonts` — the UI font family names as written in CSS (first family of the main `font-family`). `notes` — where you found them.

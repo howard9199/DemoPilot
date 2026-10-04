@@ -60,6 +60,19 @@ async function listImages(root: string, limit = 300) {
   return out;
 }
 
+// #rgb, #rrggbb and rgb()/rgba() colors, normalized to lowercase #rrggbb.
+export function extractColors(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g)) {
+    const h = m[1].toLowerCase();
+    out.push("#" + (h.length === 3 ? h.split("").map((c) => c + c).join("") : h));
+  }
+  for (const m of text.matchAll(/rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/g)) {
+    out.push("#" + [m[1], m[2], m[3]].map((v) => Math.min(255, Number(v)).toString(16).padStart(2, "0")).join(""));
+  }
+  return out;
+}
+
 // Analyst: read-only helpers on top of the built-in Read/Glob/Grep.
 export function projectServer(projectDir: string) {
   return createSdkMcpServer({
@@ -80,6 +93,27 @@ export function projectServer(projectDir: string) {
             .map((m) => ({ name: m[1], hasValue: m[2].trim().replace(/^["']|["']$/g, "").length > 0 }));
           return { exists: true, variables };
         }),
+      ),
+      tool(
+        "extract_colors",
+        "Most frequent colors (#rrggbb) in the given project files (CSS, SCSS, SVG, TS/JS theme files, HTML). Paths are relative to the project folder.",
+        { paths: z.array(z.string()).min(1).max(20) },
+        (a) =>
+          guarded(async () => {
+            const counts = new Map<string, number>();
+            const perFile: Record<string, string[]> = {};
+            for (const rel of a.paths) {
+              const abs = path.resolve(projectDir, rel);
+              if (!abs.startsWith(path.resolve(projectDir) + path.sep)) throw new Error(`${rel} is outside the project`);
+              if (/\.env/.test(path.basename(abs))) throw new Error("secret files are not allowed");
+              const text = await fs.readFile(abs, "utf8").catch(() => "");
+              const found = extractColors(text);
+              perFile[rel] = [...new Set(found)].slice(0, 12);
+              for (const c of found) counts.set(c, (counts.get(c) ?? 0) + 1);
+            }
+            const top = [...counts.entries()].sort((x, y) => y[1] - x[1]).slice(0, 20).map(([color, count]) => ({ color, count }));
+            return { top, perFile };
+          }),
       ),
       tool("git_summary", "Recent commits, top-level layout and file counts of the project.", {}, () =>
         guarded(async () => {
@@ -210,6 +244,44 @@ export function rehearseServer(outRoot: string, storageStatePath?: string) {
           guarded(async () => {
             const dir = path.join(outRoot, `rehearsal-${String(++n).padStart(2, "0")}`);
             return rehearseActionScript(a.script, dir, storageStatePath);
+          }),
+      ),
+    ],
+  });
+}
+
+// Motion Designer: renders preview frames of a proposed style and motion specs.
+export function motionServer(preview: (style: unknown, motions: unknown) => Promise<unknown>) {
+  return createSdkMcpServer({
+    name: "motion",
+    version: "0.3.0",
+    tools: [
+      tool(
+        "preview",
+        "Render still frames of title, transition and image scenes (and screen scenes once recordings exist) with the given visual style and motion specs. Returns PNG paths — view them with Read — or validation errors.",
+        { style: z.record(z.string(), z.unknown()), motions: z.record(z.string(), z.unknown()) },
+        (a) => guarded(() => preview(a.style, a.motions)),
+      ),
+    ],
+  });
+}
+
+// Reviewer: extra frames and contact sheets from the videos under review.
+export function reviewServer(videos: Record<string, string>, outDir: string) {
+  return createSdkMcpServer({
+    name: "review",
+    version: "0.3.0",
+    tools: [
+      tool(
+        "extract_frames",
+        `Extract frames (PNG) from one of the videos under review at the given times in seconds. Videos: ${Object.keys(videos).join(", ")}.`,
+        { video: z.string(), timesS: z.array(z.number().nonnegative()).min(1).max(12) },
+        (a) =>
+          guarded(async () => {
+            const v = videos[a.video];
+            if (!v) throw new Error(`unknown video ${a.video}; use one of ${Object.keys(videos).join(", ")}`);
+            const { extractFrames } = await import("../tools/review/frames.js");
+            return { frames: await extractFrames(v, a.timesS.map((t) => t * 1000), outDir, a.video.replace(/[^a-z0-9]+/gi, "_")) };
           }),
       ),
     ],

@@ -6,15 +6,21 @@ You must explore the running product before writing anything. Use the `browser` 
 
 What to produce (structured output, a storyboard):
 - `language` "en", `resolution` 1920×1080, `targetDurationS` from the task.
-- 3 or 4 scenes, all of type `screen` (each scene is one continuous screen recording of the live app, starting from a fresh page load of the app's start page with the login state already applied).
+- 5 to 8 scenes mixing these types:
+  - `screen` (2 to 4 of them): one continuous screen recording of the live app, starting from a fresh page load of the start page with the login state already applied.
+  - `title`: a title card. The video must open with one (product name, logo, one-line promise); it may also close with one.
+  - `transition`: a short full-screen card between topics (at least one; put them between screen scenes that change topic). Narration may be empty.
+  - `image`: an explanatory image from the asset list (for example an architecture diagram) — optional, only if it helps.
+  The Motion Designer designs the look of title, transition and image scenes; you decide what they say.
 - Each scene:
   - `id` "s01", "s02", ... and `order` 1, 2, ... in sequence.
-  - `estimatedDurationS`: 8–16 s. Scenes must add up to the target length (±10%), and the total must stay within 30–60 s.
+  - `estimatedDurationS`: screen 8–16 s, title 3–6 s, transition 1–2 s, image 4–8 s. Scenes must add up to the target length (±10%), and the total must stay within 30–60 s.
   - `narrationWordLimit`: exactly floor(estimatedDurationS × 2.4).
   - `narration`: English, at most `narrationWordLimit` words, spoken over the scene. It must still be true if the app's answer differs in detail from what you saw (AI products answer differently every time — never quote numbers or names from a generated answer).
-  - `steps`: what the viewer sees being done, in plain English, one action per line, using the exact visible names of buttons and fields (e.g. "Type 'Which player ...?' into the 'Message input' box", "Click 'Send message'", "Wait for the reply to finish (the 'Copy reply' button appears)"). Include the exact text to type.
-  - `acceptance`: 2–3 checks a reviewer can verify from screenshots, independent of exact generated content (e.g. "A bar chart appears in the reply").
+  - `steps` (screen scenes only): what the viewer sees being done, in plain English, one action per line, using the exact visible names of buttons and fields (e.g. "Type 'Which player ...?' into the 'Message input' box", "Click 'Send message'", "Wait for the reply to finish (the 'Copy reply' button appears)"). Include the exact text to type.
+  - `acceptance`: 1–3 checks a reviewer can verify from screenshots or frames, independent of exact generated content (e.g. "A bar chart appears in the reply", "The logo is shown complete and undistorted").
+  - `onScreenText`: for title and transition scenes, the words to show (title: "Product name — promise"; transition: 2–4 words naming the next topic). Leave empty for screen scenes.
+  - `assets`: for title scenes the logo's asset id; for image scenes the image's asset id.
   - `status`: "planned".
-  - Optional `onScreenText`: leave empty in this version.
 
 Use the skills `demo-narrative` and `narration-writing`.

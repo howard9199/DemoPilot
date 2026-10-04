@@ -5,7 +5,11 @@ description: How to choose and order scenes for a 30–60 second product demo. U
 
 # Demo narrative
 
-A short demo answers three questions in order: what is this, what can I do with it, why is it good. With 3–4 scenes:
+A short demo answers three questions in order: what is this, what can I do with it, why is it good.
+
+Typical structure (45 s): title (4 s) → screen (12 s) → transition (1.5 s) → screen (12 s) → transition (1.5 s) → screen (11 s) → closing title (3 s).
+
+The screen scenes:
 
 1. **Hook / core action** — the single most representative thing the product does, shown end to end. The narration names the product and its purpose in the first sentence.
 2. **Second capability** — something visibly different (a chart, a list, a generated artifact), not a variation of scene 1.

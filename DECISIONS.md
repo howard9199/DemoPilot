@@ -135,6 +135,58 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 - `state.json` 增加 `kind`（`fixture` 或 `auto`）與 `stepOrder`。
 - 素材清單的品牌配色與字體在 M2 留空，M3 填入。
 
+## M3
+
+### 鏡頭、游標與畫面
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 錄影解析度 | 維持 1080p（DPR 1）；click log 記錄 `deviceScaleFactor` 供日後使用 | 原本計畫以 DPR 2 錄影，但 Playwright 錄影與 CDP screencast 都只以 CSS 像素擷取（DPR 2 只會補灰邊），第一次執行時因此找不到同步標記。M1 的對應結論已在 REPORT.md 更正 |
+| 頁面內游標 | M3 錄影不再於頁面內畫游標與點擊脈衝（`cursor: "none"`），改在後製畫向量游標與點擊圓圈；M1 的 fixture 流程維持頁面內游標 | 避免兩個游標；M1 的點擊同步驗收依賴頁面內脈衝 |
+| 游標路徑 | click log 新增 `moveStartMs` 與 `cursorStart`，後製以與錄影相同的 ease-in-out 曲線插值 | 後製游標與實際操作一致 |
+| 鏡頭位置 | 推近作用在產品視窗內（視窗框與背景不動） | 字幕與視窗位置固定，鏡頭不會超出畫面 |
+| 鏡頭參數 | 開場 1.2 秒原始比例；每組操作前 0.7 秒開始推近，動作 0.6 秒；推近比例 1.25–1.5（因錄影是 1080p，比規格原訂的 1.35–1.8 保守），依元素範圍加 80 px 邊界計算；操作結束後停留 1.0 秒再拉回；加速播放的等待區間一律原始比例；兩組操作間隔太近時直接平移 | 參考 programatic-demo 的節奏 |
+| 視窗配置 | 產品視窗寬度為畫面的 `window.scale`（Motion Designer 決定，0.8–0.92），置中靠上，下方留給字幕 | M2 的字幕會蓋住產品的輸入框 |
+
+### Motion Designer 與範本
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 「寫 render 程式碼」的形式 | Motion Designer 不直接寫 React 程式碼，而是填寫參數化範本（title、transition、image、screen 的 super）與整體視覺風格 | 最簡單且可驗證；範本程式碼由實作者寫好（`src/remotion/SceneClip.tsx`）。若需要更自由的動畫，之後可以讓 agent 產生元件 |
+| 字體 | 只能從 render 映像檔已安裝的字體中選（Inter、Roboto、Lato、Open Sans、Noto Sans、Noto Serif、DejaVu Sans） | Debian bookworm 沒有 Montserrat、IBM Plex 的套件；render 時不依賴網路下載字體 |
+| 預覽 | Motion Designer 必須呼叫 `preview` 至少一次，以 Remotion 的 still render 自我檢查 | 先看便宜的預覽 |
+| 步驟位置 | 視覺風格與各 scene 的動畫參數在分鏡之後一次產生（`style` 步驟），審核不通過時只修改該 scene 的參數 | 設計文件：風格與分鏡一起審核 |
+| 品牌擷取 | Analyst 用 `extract_colors` 從 logo 與樣式檔取色，從 CSS/Tailwind 設定找字體 | 依設計文件 |
+| 圖片素材 | 從專案複製（不建立 hard link）到 run 目錄的 `public/media/` 後 render | 不改動、不連結專案的檔案 |
+
+### 檢查與 Reviewer
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 畫面凍結門檻 | 長於 2 秒的靜止區間 ≤ 75%、最長 ≤ 8 秒 | 以 M2 的三段錄影校準：正常的 scene 有 59–62% 是在展示結果的靜止畫面，原本規劃的 60% 會誤判 |
+| 演練的兩層檢查 | 第一層：系統重新演練，全部步驟成功且預估長度 ≤ 預估時長 × 1.15；第二層：Reviewer 看每一步的截圖 | 依設計文件步驟 5 |
+| Scene 的兩層檢查 | 第一層：凍結、鏡頭邊界、點擊目標是否在鏡頭內、旁白長度；第二層：Reviewer 看 contact sheet 與點擊瞬間的 frame | 依設計文件步驟 6 |
+| Rough cut 的兩層檢查 | 第一層：M1 的量測；第二層：Reviewer 看每個 scene 的代表 frame、字幕清單與時間軸。Reviewer 以 `[sXX]` 標註問題所屬的 scene，系統把問題退回該 scene 的產出者，最多 2 輪 | 依設計文件步驟 7 |
+| Reviewer 的模型設定 | `claude-opus-5-5`，effort `medium` | 檢查的 token 量大但判斷單純 |
+| 已知限制的處理 | 演練留在產品中的資料（例如聊天紀錄）列為已知限制，Reviewer 記錄但不判定失敗 | 產出者（Operator）無法清除；第一次執行時 Reviewer 曾因此退回 |
+| 演練時的頁面穩定 | 演練也採用錄影時的穩定判斷（DOM 靜止 + 截圖不變） | 第一次執行時 Reviewer 因演練第一張截圖仍是載入畫面而退回 |
+
+### Render 快取
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 位置 | `.demopilot/cache/scenes/<雜湊>-<品質>.mp4`，跨 run 共用 | 依設計文件 |
+| 雜湊內容 | 片段的 Remotion props（含鏡頭關鍵影格、游標路徑、視覺風格、動畫參數、長度）加上引用檔案的內容雜湊；JSON 以排序後的鍵計算 | 規格不變就不重新 render |
+| 檔名 | 素材以內容雜湊命名（`media/<hash>.<ext>`） | 同樣的錄影在不同 run 得到同樣的 props，可以命中快取 |
+| 一次 bundle 多個 render | render 工作改為一個 bundle 處理多個輸出（影片或 still） | Remotion 的 bundle 需要數秒，逐一 bundle 太慢 |
+
+### 資料格式與設計文件的差異（M3）
+
+- `ClickEvent.moveStartMs`、`ClickLog.deviceScaleFactor`、`ClickLog.cursorStart`（新增）。
+- 新增 `style.json`（`VisualStyle`）、`scenes/<id>/motion.json`（`MotionSpec`）、`checks.json`、`checks-rehearsal.json`、`review-rehearsal.json`、`review-scene.json`、`checks-roughcut.json`、`review-roughcut.json`。
+- `state.json` 的 scene 新增 `approvedClip`（通過兩層檢查的片段雜湊）。
+- 分鏡規則改為 5–8 個 scene、以 title 開場、至少一個 transition；各類型的預估時長範圍見 `src/pipeline/auto.ts`。
+
 ## 待使用者確認
 
 1. **影片片段檢索沒有放進 demo。** 這是 BadmintonGPT 最有畫面的功能，但在本機實例上回應約 60 秒且多次回傳無法播放的影片。若希望 demo 包含它，需要先確認遠端的 video retrieval 服務是否穩定。
@@ -144,3 +196,5 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 5. **登入流程以 DemoPilot 自帶的測試 app 驗證。** BadmintonGPT 在正式設定下不需要登入；若希望以 BadmintonGPT 驗證登入（例如關閉 `NANOBOT_WEBUI_TRUST_PROXY` 的 token 登入），需要使用者提供登入方式。
 6. **Deployer 啟動的服務在 run 結束後保持執行**（`deployment.json` 有停止指令）。是否要在 run 結束時自動關閉，待使用者決定。
 7. **Agent 探索產品時會在 demo 實例留下對話紀錄**，錄影畫面的側欄會看到這些對話。可在錄影前重建 demo 實例的 volume 來清空。
+8. **Motion Designer 填寫參數化範本，而不是寫 render 程式碼。** 若希望 agent 能做出範本以外的動畫，需要另外設計程式碼產生與檢查的流程。
+9. **字體限於 render 映像檔內的七種。** 若品牌字體不在其中（例如 BadmintonGPT 的 Noto Sans TC），以最接近的字體代替。

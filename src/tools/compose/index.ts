@@ -27,14 +27,18 @@ export type ComposeInput = {
   outPath: string;
 };
 
-export const RENDER_IMAGE = "demopilot-render:1";
+export const RENDER_IMAGE = "demopilot-render:2";
 
-export type RenderJob = {
-  publicDir: string;
-  props: DemoVideoProps;
-  quality: "draft" | "final";
+export type RenderItem = {
+  compositionId: "DemoVideo" | "SceneClip" | "Assembly";
+  props: unknown;
   outPath: string;
+  quality: "draft" | "final";
+  still?: { frame: number }; // render one PNG frame instead of a video
+  muted?: boolean;
 };
+
+export type RenderJob = { publicDir: string; renders: RenderItem[] };
 
 // Runs src/tools/compose/render.ts inside the render image. The repo and the
 // given directories are mounted at their host paths, and the container runs as
@@ -94,9 +98,7 @@ export async function composeVideo(input: ComposeInput): Promise<{ videoPath: st
   await fs.mkdir(path.dirname(input.outPath), { recursive: true });
   const job: RenderJob = {
     publicDir: input.publicDir,
-    props,
-    quality: input.quality,
-    outPath: input.outPath,
+    renders: [{ compositionId: "DemoVideo", props, quality: input.quality, outPath: input.outPath }],
   };
   const jobPath = input.outPath + ".job.json";
   await fs.writeFile(jobPath, JSON.stringify(job, null, 2));

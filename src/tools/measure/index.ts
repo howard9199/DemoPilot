@@ -7,7 +7,8 @@ import { MAX_OVERRUN_RATIO } from "../recorder/timeline.js";
 
 export type MeasureItem = { name: string; value: number | string; threshold: string; pass: boolean };
 
-export type SceneTiming = { sceneId: string; narrationMs: number; recordingMs: number; sceneMs: number };
+// recordingMs is only set for screen-recording scenes.
+export type SceneTiming = { sceneId: string; narrationMs: number; recordingMs?: number; sceneMs: number };
 
 export type MeasureInput = {
   videoPath: string;
@@ -40,7 +41,7 @@ export async function measure(input: MeasureInput): Promise<{ pass: boolean; ite
   items.push({ name: "has_audio", value: audio.stdout.trim() ? "yes" : "no", threshold: "yes", pass: !!audio.stdout.trim() });
 
   for (const s of input.scenes) {
-    if (s.narrationMs > 0) {
+    if (s.narrationMs > 0 && s.recordingMs !== undefined) {
       const ratio = s.recordingMs / s.narrationMs;
       items.push({
         name: `${s.sceneId}.recording_vs_narration`,

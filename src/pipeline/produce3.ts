@@ -1,0 +1,383 @@
+// M3 production (docs/M3-spec.md): narration -> record (DPR 2, no in-page
+// cursor) -> scenes (one cached clip per scene, programmatic checks, Reviewer,
+// fixes by the producing agent) -> subtitles -> draft assembly + rough-cut
+// checks -> final.
+import fs from "node:fs/promises";
+import path from "node:path";
+import {
+  ActionScriptSchema,
+  ClickLogSchema,
+  MotionSpecSchema,
+  NarrationTimestampsSchema,
+  parseOrThrow,
+  type ActionScript,
+  type AssetList,
+  type CheckResult,
+  type MotionSpec,
+  type ReviewResult,
+  type Scene,
+  type Storyboard,
+  type VisualStyle,
+} from "../schemas/index.js";
+import { synthesizeNarration } from "../tools/tts/index.js";
+import { recordScene } from "../tools/recorder/index.js";
+import { MAX_OVERRUN_RATIO, NARRATION_TAIL_MS } from "../tools/recorder/timeline.js";
+import { buildSubtitles, type Cue } from "../tools/subtitles/index.js";
+import { assembleVideo, assemblyLayout, renderSceneClips, type AssemblyInput, type SceneInput } from "../tools/compose/scenes.js";
+import { measure, type SceneTiming } from "../tools/measure/index.js";
+import { checkMotionScene, checkScreenScene } from "../tools/measure/sceneChecks.js";
+import { contactSheet, extractFrames, sampleTimes } from "../tools/review/frames.js";
+import { readJson, type RunContext } from "./produce.js";
+
+// 1: Playwright's recorder (and CDP screencast) capture at CSS-pixel size even
+// with a higher device scale factor; a higher DPR only pads the video.
+export const RECORD_DPR = 1;
+export const MAX_SCENE_ATTEMPTS = 3;
+export const ROUGHCUT_ROUNDS = 2;
+
+export type ReviewRequest = {
+  stage: "rehearsal" | "scene" | "roughcut";
+  scene?: Scene;
+  images: { path: string; label: string }[];
+  checks?: CheckResult;
+  videos?: Record<string, string>;
+  notes?: string;
+};
+
+export type M3Hooks = {
+  // Fix a screen scene's action script given a problem description.
+  repairScript: (scene: Scene, problem: string, script: ActionScript) => Promise<ActionScript>;
+  // Revise one non-screen scene's motion spec given reviewer issues.
+  reviseMotion: (scene: Scene, issues: string[], current: MotionSpec) => Promise<MotionSpec>;
+  review: (req: ReviewRequest) => Promise<ReviewResult>;
+};
+
+export type M3Context = {
+  storyboard: Storyboard;
+  assets: AssetList;
+  style: VisualStyle;
+  images: Record<string, string>; // asset id -> absolute path
+  storageStatePath?: string;
+};
+
+const ordered = (sb: Storyboard) => [...sb.scenes].sort((a, b) => a.order - b.order);
+
+async function writeJson(file: string, data: unknown) {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify(data, null, 2));
+}
+
+export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hooks): Promise<{ finalPath: string }> {
+  const { store, runDir, scenesDir, log, step, checkpoint } = ctx;
+  const scenes = ordered(m.storyboard);
+  const sceneDir = (id: string) => path.join(scenesDir, id);
+  const motionOf = async (s: Scene) => parseOrThrow(MotionSpecSchema, await readJson(path.join(sceneDir(s.id), "motion.json")), `${s.id}/motion.json`);
+  const scriptOf = async (s: Scene) => parseOrThrow(ActionScriptSchema, await readJson(path.join(sceneDir(s.id), "action-script.json")), `${s.id}/action-script.json`);
+
+  await step("narration", async () => {
+    for (const s of scenes) {
+      const st = store.state.scenes[s.id];
+      if (st.narration) continue;
+      const r = await synthesizeNarration({ sceneId: s.id, text: s.narration, outDir: sceneDir(s.id) });
+      st.narration = { durationMs: r.durationMs, finishedAt: new Date().toISOString() };
+      await store.save();
+      await log(`  ${s.id}: narration ${r.durationMs} ms, ${r.words.length} words`);
+      checkpoint(`narration:${s.id}`);
+    }
+  });
+
+  const recordOne = async (s: Scene): Promise<void> => {
+    const st = store.state.scenes[s.id];
+    const narrationMs = st.narration!.durationMs;
+    let problem = "";
+    // Only problems the script can fix go to the Operator; recorder or
+    // environment errors are simply retried.
+    let scriptProblem = false;
+    for (let attempt = 1; attempt <= MAX_SCENE_ATTEMPTS; attempt++) {
+      if (problem && scriptProblem) {
+        const fixed = await hooks.repairScript(s, problem, await scriptOf(s));
+        await writeJson(path.join(sceneDir(s.id), "action-script.json"), fixed);
+        await log(`  ${s.id}: action script repaired by the Operator`);
+      }
+      try {
+        await log(`  ${s.id}: recording (attempt ${attempt})`);
+        const r = await recordScene({
+          script: await scriptOf(s),
+          narrationMs,
+          outDir: sceneDir(s.id),
+          storageStatePath: m.storageStatePath,
+          deviceScaleFactor: RECORD_DPR,
+          cursor: "none",
+        });
+        const ratio = narrationMs > 0 ? r.clickLog.durationMs / narrationMs : 0;
+        if (ratio > MAX_OVERRUN_RATIO) {
+          problem = `The recording is ${r.clickLog.durationMs} ms but the narration is only ${narrationMs} ms (ratio ${ratio.toFixed(2)}, limit ${MAX_OVERRUN_RATIO}). Shorten the script.`;
+          scriptProblem = true;
+          await log(`  ${s.id}: ${problem}`);
+          continue;
+        }
+        st.recording = { durationMs: r.clickLog.durationMs, finishedAt: new Date().toISOString(), attempts: attempt };
+        delete st.approvedClip;
+        await store.save();
+        await log(`  ${s.id}: recorded ${r.clickLog.durationMs} ms, ${r.clickLog.events.length} events`);
+        return;
+      } catch (e) {
+        problem = e instanceof Error ? e.message : String(e);
+        // The recorder prefixes failures of individual action steps with "step N".
+        scriptProblem = /^step \d+/.test(problem);
+        await log(`  ${s.id}: recording attempt ${attempt} failed: ${problem}`);
+      }
+    }
+    st.status = "needs_user";
+    await store.save();
+    throw new Error(`scene ${s.id}: recording failed ${MAX_SCENE_ATTEMPTS} times: ${problem}`);
+  };
+
+  await step("record", async () => {
+    for (const s of scenes.filter((x) => x.type === "screen")) {
+      if (store.state.scenes[s.id].recording) continue;
+      await recordOne(s);
+      checkpoint(`record:${s.id}`);
+    }
+  });
+
+  // Scene length on the timeline.
+  const durationOf = async (s: Scene): Promise<number> => {
+    const narrationMs = store.state.scenes[s.id].narration!.durationMs;
+    if (s.type === "screen") {
+      const clicks = parseOrThrow(ClickLogSchema, await readJson(path.join(sceneDir(s.id), "clicks.json")), `${s.id}/clicks.json`);
+      return clicks.durationMs;
+    }
+    const motion = await motionOf(s);
+    const base = "durationS" in motion ? motion.durationS * 1000 : 0;
+    return Math.max(base, narrationMs > 0 ? narrationMs + NARRATION_TAIL_MS : 0);
+  };
+
+  const inputOf = async (s: Scene): Promise<SceneInput> => {
+    const motion = await motionOf(s);
+    const input: SceneInput = { scene: s, motion, durationMs: await durationOf(s), images: m.images };
+    if (s.type === "screen") {
+      input.recordingPath = path.join(sceneDir(s.id), "recording.mp4");
+      input.clickLog = parseOrThrow(ClickLogSchema, await readJson(path.join(sceneDir(s.id), "clicks.json")), `${s.id}/clicks.json`);
+    }
+    return input;
+  };
+
+  const checkOne = async (s: Scene, input: SceneInput): Promise<CheckResult> => {
+    const narrationMs = store.state.scenes[s.id].narration!.durationMs;
+    if (s.type === "screen") {
+      return checkScreenScene({ sceneId: s.id, recordingPath: input.recordingPath!, clickLog: input.clickLog!, narrationMs, sceneMs: input.durationMs });
+    }
+    const motion = input.motion;
+    const ids = motion.template === "title" && motion.logo ? [motion.logo] : motion.template === "image" ? [motion.image] : [];
+    return checkMotionScene({ sceneId: s.id, narrationMs, sceneMs: input.durationMs, missingAssets: ids.filter((id) => !m.images[id]) });
+  };
+
+  // Frames the Reviewer looks at for one scene clip: evenly spaced, plus the
+  // moment of every click for screen scenes.
+  const reviewImages = async (s: Scene, clipPath: string, input: SceneInput) => {
+    const outDir = path.join(sceneDir(s.id), "review");
+    await fs.rm(outDir, { recursive: true, force: true });
+    const times = await sampleTimes(clipPath, s.type === "transition" ? 3 : 6);
+    for (const e of input.clickLog?.events ?? []) times.push(Math.min(input.durationMs - 50, e.tMs + 150));
+    times.sort((a, b) => a - b);
+    const frames = await extractFrames(clipPath, times, outDir, s.id);
+    const sheet = await contactSheet(frames.map((f, i) => ({ path: f, label: `${(times[i] / 1000).toFixed(1)} s` })), path.join(outDir, "contact-sheet.png"), 4);
+    return [
+      { path: sheet, label: `contact sheet, tiles left-to-right at ${times.map((t) => (t / 1000).toFixed(1) + " s").join(", ")}` },
+      ...frames.map((f, i) => ({ path: f, label: `frame at ${(times[i] / 1000).toFixed(1)} s` })),
+    ];
+  };
+
+  // Back to whoever produced the scene: the Operator re-scripts and re-records a
+  // screen scene; the Motion Designer revises any other scene's spec.
+  const sendBack = async (s: Scene, issues: string[]) => {
+    const st = store.state.scenes[s.id];
+    delete st.approvedClip;
+    if (s.type === "screen") {
+      const fixed = await hooks.repairScript(s, `The rendered scene did not pass review:\n- ${issues.join("\n- ")}`, await scriptOf(s));
+      await writeJson(path.join(sceneDir(s.id), "action-script.json"), fixed);
+      delete st.recording;
+      await store.save();
+      await recordOne(s);
+    } else {
+      const revised = await hooks.reviseMotion(s, issues, await motionOf(s));
+      await writeJson(path.join(sceneDir(s.id), "motion.json"), revised);
+      await store.save();
+      await log(`  ${s.id}: motion spec revised by the Motion Designer`);
+    }
+  };
+
+  // Renders one scene clip and runs both check layers until it passes
+  // (at most MAX_SCENE_ATTEMPTS producer rounds).
+  const processScene = async (s: Scene) => {
+    const st = store.state.scenes[s.id];
+    for (let attempt = 1; ; attempt++) {
+      const input = await inputOf(s);
+      const [clip] = await renderSceneClips([input], m.style, "draft", runDir);
+      if (st.approvedClip === clip.hash) {
+        await log(`  ${s.id}: clip ${clip.hash.slice(0, 8)} already approved${clip.cached ? " (cache hit)" : ""}`);
+        return;
+      }
+      await log(`  ${s.id}: clip ${clip.hash.slice(0, 8)} ${clip.cached ? "from cache" : "rendered"}`);
+      const checks = await checkOne(s, input);
+      await writeJson(path.join(sceneDir(s.id), "checks.json"), checks);
+      let issues: string[] = [];
+      if (!checks.pass) {
+        issues = checks.items.filter((i) => !i.pass).map((i) => `Programmatic check failed: ${i.name} = ${i.value} (required ${i.threshold})`);
+        await log(`  ${s.id}: checks FAILED: ${issues.join("; ")}`);
+      } else {
+        const review = await hooks.review({
+          stage: "scene",
+          scene: s,
+          images: await reviewImages(s, clip.clipPath, input),
+          checks,
+          videos: { [`${s.id}-clip`]: clip.clipPath },
+        });
+        await writeJson(path.join(sceneDir(s.id), "review-scene.json"), review);
+        await log(`  ${s.id}: review ${review.pass ? "passed" : "FAILED: " + review.issues.join("; ")}`);
+        if (review.pass) {
+          st.approvedClip = clip.hash;
+          st.status = "produced";
+          st.attempts = attempt;
+          await store.save();
+          return;
+        }
+        issues = review.issues;
+      }
+      if (attempt >= MAX_SCENE_ATTEMPTS) {
+        st.status = "needs_user";
+        await store.save();
+        throw new Error(`scene ${s.id}: did not pass the checks after ${MAX_SCENE_ATTEMPTS} attempts: ${issues.join("; ")}`);
+      }
+      await sendBack(s, issues);
+    }
+  };
+
+  await step("scenes", async () => {
+    for (const s of scenes) {
+      await processScene(s);
+      checkpoint(`scenes:${s.id}`);
+    }
+  });
+
+  const subtitlesPath = path.join(runDir, "subtitles.vtt");
+  const cuesPath = path.join(runDir, "subtitles.json");
+  const draftPath = path.join(runDir, "out", "draft.mp4");
+  const finalPath = path.join(runDir, "out", "final.mp4");
+
+  const assemblyInputs = async (quality: "draft" | "final"): Promise<AssemblyInput[]> => {
+    const out: AssemblyInput[] = [];
+    for (const s of scenes) {
+      const ts = parseOrThrow(NarrationTimestampsSchema, await readJson(path.join(sceneDir(s.id), "timestamps.json")), `${s.id}/timestamps.json`);
+      out.push({
+        sceneId: s.id,
+        clipPath: path.join(sceneDir(s.id), `clip-${quality}.mp4`),
+        audioPath: ts.durationMs > 0 ? path.join(sceneDir(s.id), "narration.mp3") : null,
+        durationMs: await durationOf(s),
+      });
+    }
+    return out;
+  };
+
+  const buildSubs = async () => {
+    const layout = assemblyLayout(await assemblyInputs("draft"));
+    const starts = Object.fromEntries(layout.map((l) => [l.sceneId, l.startMs]));
+    const narrations = [];
+    for (const s of scenes) narrations.push(parseOrThrow(NarrationTimestampsSchema, await readJson(path.join(sceneDir(s.id), "timestamps.json")), `${s.id}/timestamps.json`));
+    const r = await buildSubtitles({ narrations, sceneStartsMs: starts, outPath: subtitlesPath });
+    await log(`  ${r.cueCount} cues -> ${r.vttPath}`);
+  };
+  await step("subtitles", buildSubs);
+
+  const timings = async (): Promise<SceneTiming[]> => {
+    const layout = assemblyLayout(await assemblyInputs("draft"));
+    const out: SceneTiming[] = [];
+    for (const l of layout) {
+      const s = scenes.find((x) => x.id === l.sceneId)!;
+      out.push({
+        sceneId: s.id,
+        narrationMs: store.state.scenes[s.id].narration!.durationMs,
+        recordingMs: s.type === "screen" ? store.state.scenes[s.id].recording!.durationMs : undefined,
+        sceneMs: Math.round((l.durationInFrames / 30) * 1000),
+      });
+    }
+    return out;
+  };
+
+  const assembleDraft = async () => {
+    const cues = JSON.parse(await fs.readFile(cuesPath, "utf8")) as Cue[];
+    const r = await assembleVideo(await assemblyInputs("draft"), cues, m.style, "draft", runDir, draftPath);
+    for (const s of scenes) store.state.scenes[s.id].status = "composed";
+    store.state.outputs.draft = draftPath;
+    await store.save();
+    await log(`  draft ${r.durationMs} ms -> ${draftPath}`);
+  };
+  await step("draft", assembleDraft);
+
+  // Both check layers on the rough cut. Returns the Reviewer's verdict.
+  const checkRoughCut = async (round: number): Promise<ReviewResult> => {
+    const r = await measure({ videoPath: draftPath, storyboard: m.storyboard, subtitlesPath, scenes: await timings(), expectFullResolution: false });
+    const checks: CheckResult = { stage: "roughcut", items: r.items, pass: r.pass };
+    await writeJson(path.join(runDir, "measure.json"), r);
+    await writeJson(path.join(runDir, "checks-roughcut.json"), checks);
+    for (const i of r.items) if (!i.pass) await log(`  FAIL ${i.name} = ${i.value} (${i.threshold})`);
+    if (!r.pass) throw new Error(`rough cut measurement failed: ${r.items.filter((i) => !i.pass).map((i) => i.name).join(", ")}`);
+    const layout = assemblyLayout(await assemblyInputs("draft"));
+    const times = layout.map((l) => Math.round(((l.startFrame + l.durationInFrames * 0.6) / 30) * 1000));
+    const dir = path.join(runDir, "review-roughcut", `round-${round}`);
+    await fs.rm(dir, { recursive: true, force: true });
+    const frames = await extractFrames(draftPath, times, dir, "roughcut");
+    const sheet = await contactSheet(frames.map((f, i) => ({ path: f, label: layout[i].sceneId })), path.join(dir, "contact-sheet.png"), 4);
+    const cues = JSON.parse(await fs.readFile(cuesPath, "utf8")) as Cue[];
+    const sceneTable = layout.map((l) => {
+      const s = scenes.find((x) => x.id === l.sceneId)!;
+      return `${s.id} (${s.type}) ${(l.startMs / 1000).toFixed(1)}–${((l.startMs + (l.durationInFrames / 30) * 1000) / 1000).toFixed(1)} s: "${s.narration}"`;
+    });
+    const review = await hooks.review({
+      stage: "roughcut",
+      images: [
+        { path: sheet, label: `contact sheet: one frame per scene in order ${layout.map((l) => l.sceneId).join(", ")}` },
+        ...frames.map((f, i) => ({ path: f, label: `${layout[i].sceneId} at ${(times[i] / 1000).toFixed(1)} s` })),
+      ],
+      checks,
+      videos: { draft: draftPath },
+      notes: `Scenes on the timeline:\n${sceneTable.join("\n")}\n\nSubtitle cues:\n${cues.map((c) => `${(c.startMs / 1000).toFixed(2)}–${(c.endMs / 1000).toFixed(2)} s: ${c.lines.join(" / ")}`).join("\n")}\n\nPrefix each issue with the scene id it concerns, e.g. "[s03] ...".`,
+    });
+    await writeJson(path.join(runDir, "review-roughcut.json"), review);
+    await log(`  rough cut review ${review.pass ? "passed" : "FAILED: " + review.issues.join("; ")}`);
+    return review;
+  };
+
+  await step("measure", async () => {
+    // A failed rough-cut review goes back to the scenes it names, then the
+    // draft is re-assembled and reviewed again.
+    for (let round = 1; ; round++) {
+      const review = await checkRoughCut(round);
+      if (review.pass) return;
+      const flagged = scenes.filter((s) => review.issues.some((i) => i.includes(`[${s.id}]`)));
+      if (round > ROUGHCUT_ROUNDS || flagged.length === 0) throw new Error(`rough cut review failed: ${review.issues.join("; ")}`);
+      for (const s of flagged) {
+        await log(`  ${s.id}: sent back after the rough-cut review`);
+        await sendBack(s, review.issues.filter((i) => i.includes(`[${s.id}]`)));
+        await processScene(s);
+      }
+      await buildSubs();
+      await assembleDraft();
+    }
+  });
+
+  await step("final", async () => {
+    await renderSceneClips(await Promise.all(scenes.map(inputOf)), m.style, "final", runDir);
+    const cues = JSON.parse(await fs.readFile(cuesPath, "utf8")) as Cue[];
+    await assembleVideo(await assemblyInputs("final"), cues, m.style, "final", runDir, finalPath);
+    const r = await measure({ videoPath: finalPath, storyboard: m.storyboard, subtitlesPath, scenes: await timings(), expectFullResolution: true });
+    await writeJson(path.join(runDir, "measure-final.json"), r);
+    if (!r.pass) throw new Error(`final measurement failed: ${r.items.filter((i) => !i.pass).map((i) => i.name).join(", ")}`);
+    for (const s of scenes) store.state.scenes[s.id].status = "composed";
+    store.state.outputs.final = finalPath;
+    await store.save();
+    await log(`  final -> ${finalPath}`);
+  });
+  return { finalPath };
+}

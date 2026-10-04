@@ -10,7 +10,7 @@ export const PRODUCE_STEPS = ["narration", "record", "subtitles", "draft", "meas
 // M1: hand-written fixture.
 export const STEP_NAMES = ["preflight", "load", ...PRODUCE_STEPS] as const;
 // M2: agents plan the video for a project folder.
-export const AUTO_STEP_NAMES = ["preflight", "snapshot", "analyze", "deploy", "direct", "rehearse", ...PRODUCE_STEPS] as const;
+export const AUTO_STEP_NAMES = ["preflight", "snapshot", "analyze", "deploy", "direct", "style", "rehearse", "narration", "record", "scenes", "subtitles", "draft", "measure", "final"] as const;
 export type StepName = (typeof STEP_NAMES)[number] | (typeof AUTO_STEP_NAMES)[number];
 
 const StepStateSchema = z.object({
@@ -27,6 +27,9 @@ const SceneStateSchema = z.object({
   recording: z
     .object({ durationMs: z.number(), finishedAt: z.string(), attempts: z.number().int() })
     .optional(),
+  // M3: last clip that passed both check layers (render cache key).
+  approvedClip: z.string().optional(),
+  attempts: z.number().int().optional(),
 });
 
 export const RunStateSchema = z.object({

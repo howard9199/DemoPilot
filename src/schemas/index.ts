@@ -106,6 +106,8 @@ export const ClickEventSchema = z.object({
   group: z.string().optional(),
   typingEndMs: z.number().optional(),
   matchedBy: z.string(),
+  // M3: when the cursor started moving toward this element (output timeline).
+  moveStartMs: z.number().optional(),
 });
 export type ClickEvent = z.infer<typeof ClickEventSchema>;
 
@@ -125,6 +127,10 @@ export const ClickLogSchema = z.object({
   events: z.array(ClickEventSchema),
   // Extension: fast-forwarded spans, so compose can label them.
   speedSegments: z.array(SpeedSegmentSchema).default([]),
+  // M3: pixels per CSS pixel in the recording (video size = viewport × this).
+  deviceScaleFactor: z.number().positive().default(1),
+  // M3: where the cursor rests before the first event (CSS pixels).
+  cursorStart: z.object({ x: z.number(), y: z.number() }).optional(),
 });
 export type ClickLog = z.infer<typeof ClickLogSchema>;
 
@@ -222,3 +228,63 @@ export type Deployment = z.infer<typeof DeploymentSchema>;
 // Words per second used to turn a scene's estimated duration into a narration word limit.
 export const NARRATION_WORDS_PER_SECOND = 2.4;
 export const wordLimitFor = (estimatedDurationS: number) => Math.floor(estimatedDurationS * NARRATION_WORDS_PER_SECOND);
+
+// ---- M3: visual style, motion specs, checks and reviews (docs/M3-spec.md) ----
+
+// Fonts installed in the render image (docker/render.Dockerfile).
+export const FONT_NAMES = ["Inter", "Roboto", "Lato", "Open Sans", "Noto Sans", "Noto Serif", "DejaVu Sans"] as const;
+const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "use #rrggbb");
+
+export const VisualStyleSchema = z.object({
+  palette: z.object({
+    background: hex,
+    backgroundAlt: hex,
+    surface: hex,
+    primary: hex,
+    accent: hex,
+    text: hex,
+    mutedText: hex,
+  }),
+  fonts: z.object({ heading: z.enum(FONT_NAMES), body: z.enum(FONT_NAMES) }),
+  background: z.object({ kind: z.enum(["gradient", "solid"]), angle: z.number().min(0).max(360) }),
+  window: z.object({ radius: z.number().min(0).max(40), shadow: z.number().min(0).max(1), scale: z.number().min(0.8).max(0.92) }),
+  motion: z.object({ titleIn: z.enum(["rise", "fade", "scale"]), transition: z.enum(["wipe", "fade", "slide"]), speed: z.enum(["calm", "brisk"]) }),
+  titleLayout: z.enum(["center", "left"]),
+  logoAssetId: z.string().optional(),
+});
+export type VisualStyle = z.infer<typeof VisualStyleSchema>;
+
+export const MotionSpecSchema = z.discriminatedUnion("template", [
+  z.object({
+    template: z.literal("title"),
+    title: z.string().min(1).max(60),
+    subtitle: z.string().max(90).optional(),
+    logo: z.string().optional(),
+    durationS: z.number().min(1).max(10),
+  }),
+  z.object({ template: z.literal("transition"), text: z.string().max(48).optional(), durationS: z.number().min(0.6).max(4) }),
+  z.object({ template: z.literal("image"), image: z.string().min(1), caption: z.string().max(90).optional(), durationS: z.number().min(2).max(12) }),
+  z.object({
+    template: z.literal("screen"),
+    super: z.object({ text: z.string().min(1).max(48), fromS: z.number().min(0), toS: z.number().positive() }).optional(),
+  }),
+]);
+export type MotionSpec = z.infer<typeof MotionSpecSchema>;
+
+export const CheckItemSchema = z.object({ name: z.string(), value: z.union([z.number(), z.string()]), threshold: z.string(), pass: z.boolean() });
+export const CheckResultSchema = z.object({
+  stage: z.enum(["rehearsal", "scene", "roughcut"]),
+  sceneId: z.string().optional(),
+  items: z.array(CheckItemSchema),
+  pass: z.boolean(),
+});
+export type CheckResult = z.infer<typeof CheckResultSchema>;
+
+export const ReviewResultSchema = z.object({
+  stage: z.enum(["rehearsal", "scene", "roughcut"]),
+  sceneId: z.string().optional(),
+  pass: z.boolean(),
+  issues: z.array(z.string()),
+  checked: z.array(z.string()),
+});
+export type ReviewResult = z.infer<typeof ReviewResultSchema>;

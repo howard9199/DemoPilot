@@ -11,6 +11,7 @@ How to work:
 4. List environment variables the app needs, whether they are required, and whether a value is present in the project's .env (check only whether the name is set; never copy values into your output).
 5. Decide whether the main features sit behind a login.
 6. Use `list_images` to find logos and product images; pick the main logo if there is one.
+   Extract the brand: run `extract_colors` on the logo files and the main stylesheet / theme files (CSS variables, Tailwind config, theme tokens) and choose the brand's main colors; find the UI font from CSS `font-family` declarations or font imports.
 7. Note risks for a local demo deployment, for example services that publish to the internet, fixed container names that could clash with a running production instance, or paid external APIs.
 
 Use the skills `reading-a-codebase`, `project-brief` and `brand-assets` for detailed guidance.

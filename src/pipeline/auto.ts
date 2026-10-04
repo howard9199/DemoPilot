@@ -1,6 +1,7 @@
-// M2 pipeline (docs/M2-spec.md): a local project folder -> Analyst -> Deployer
-// -> Director -> Operator -> the shared production steps. Every agent step is
-// bracketed by a source snapshot comparison; the project folder must not change.
+// Auto pipeline (docs/M2-spec.md, docs/M3-spec.md): a local project folder ->
+// Analyst -> Deployer -> Director -> Motion Designer -> Operator (+ Reviewer)
+// -> M3 production. Every agent step is bracketed by a source snapshot
+// comparison; the project folder must not change.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -8,26 +9,34 @@ import {
   ActionScriptSchema,
   AssetListSchema,
   DeploymentSchema,
+  MotionSpecSchema,
   ProjectBriefSchema,
+  ReviewResultSchema,
   StoryboardSchema,
+  VisualStyleSchema,
   parseOrThrow,
   wordLimitFor,
   type ActionScript,
   type AssetList,
   type Deployment,
+  type MotionSpec,
   type ProjectBrief,
+  type ReviewResult,
   type Scene,
   type Storyboard,
+  type VisualStyle,
 } from "../schemas/index.js";
 import { REPO_ROOT } from "../util/env.js";
 import { runAgent, toolsUsed } from "../agents/runAgent.js";
-import { browserServer, projectServer, rehearseServer, shellServer } from "../mcp/index.js";
+import { browserServer, motionServer, projectServer, rehearseServer, reviewServer, shellServer } from "../mcp/index.js";
 import { BrowserSession } from "../tools/browser/session.js";
 import { rehearseActionScript } from "../tools/rehearse/index.js";
 import { httpCheck, readSecrets } from "../tools/shell/index.js";
 import { diffSource, restoreSource, snapshotSource, type SourceSnapshot } from "../tools/guard/source.js";
 import { StateStore } from "./state.js";
-import { exportFinal, makeRunContext, produceVideo, readJson, StopRequested, type RunContext } from "./produce.js";
+import { exportFinal, makeRunContext, readJson, StopRequested, type RunContext } from "./produce.js";
+import { produceVideoM3, type ReviewRequest } from "./produce3.js";
+import { renderSceneStills, type SceneInput } from "../tools/compose/scenes.js";
 import { defaultRunId, RUNS_DIR, runPreflight } from "./run.js";
 
 export { StopRequested };
@@ -50,22 +59,58 @@ export const DeployerOutputSchema = z.object({
   deployment: DeploymentSchema.omit({ healthy: true }),
 });
 
-// The Director's storyboard, with the M2 planning rules enforced.
+// The Director's storyboard, with the planning rules enforced (M3: title,
+// transition and image scenes alongside screen recordings).
+export const SCENE_DURATION_S: Record<Scene["type"], [number, number]> = {
+  screen: [8, 16],
+  title: [3, 6],
+  transition: [1, 2],
+  image: [4, 8],
+};
+
 export const DirectorStoryboardSchema = StoryboardSchema.superRefine((sb, ctx) => {
   const total = sb.scenes.reduce((a, s) => a + s.estimatedDurationS, 0);
   if (total < 30 || total > 60) ctx.addIssue({ code: "custom", path: ["scenes"], message: `scene durations add up to ${total} s; must be 30–60 s` });
-  if (sb.scenes.length < 3 || sb.scenes.length > 4) ctx.addIssue({ code: "custom", path: ["scenes"], message: "use 3 or 4 scenes" });
+  if (sb.scenes.length < 5 || sb.scenes.length > 8) ctx.addIssue({ code: "custom", path: ["scenes"], message: "use 5 to 8 scenes" });
+  const count = (t: Scene["type"]) => sb.scenes.filter((s) => s.type === t).length;
+  if (count("screen") < 2 || count("screen") > 4) ctx.addIssue({ code: "custom", path: ["scenes"], message: "use 2 to 4 screen scenes" });
+  if (sb.scenes[0]?.type !== "title") ctx.addIssue({ code: "custom", path: ["scenes", 0, "type"], message: "the video must open with a title scene" });
+  if (count("transition") < 1) ctx.addIssue({ code: "custom", path: ["scenes"], message: "add at least one transition scene" });
   sb.scenes.forEach((s, i) => {
-    if (s.type !== "screen") ctx.addIssue({ code: "custom", path: ["scenes", i, "type"], message: "only screen scenes are supported" });
     const id = `s${String(i + 1).padStart(2, "0")}`;
     if (s.id !== id || s.order !== i + 1) ctx.addIssue({ code: "custom", path: ["scenes", i, "id"], message: `scene ${i + 1} must have id "${id}" and order ${i + 1}` });
     if (s.narrationWordLimit !== wordLimitFor(s.estimatedDurationS)) {
       ctx.addIssue({ code: "custom", path: ["scenes", i, "narrationWordLimit"], message: `must be floor(${s.estimatedDurationS} × 2.4) = ${wordLimitFor(s.estimatedDurationS)}` });
     }
-    if (!s.steps || s.steps.length === 0) ctx.addIssue({ code: "custom", path: ["scenes", i, "steps"], message: "screen scenes need steps" });
+    const [lo, hi] = SCENE_DURATION_S[s.type];
+    if (s.estimatedDurationS < lo || s.estimatedDurationS > hi) {
+      ctx.addIssue({ code: "custom", path: ["scenes", i, "estimatedDurationS"], message: `${s.type} scenes last ${lo}–${hi} s` });
+    }
+    if (s.type === "screen" && (!s.steps || s.steps.length === 0)) ctx.addIssue({ code: "custom", path: ["scenes", i, "steps"], message: "screen scenes need steps" });
     if (s.acceptance.length === 0) ctx.addIssue({ code: "custom", path: ["scenes", i, "acceptance"], message: "add acceptance criteria" });
   });
 });
+
+// Motion Designer output, checked against the storyboard and asset list.
+export const MotionDesignerOutputSchema = z.object({ style: VisualStyleSchema, motions: z.record(z.string(), MotionSpecSchema) });
+export function motionOutputIssues(out: z.infer<typeof MotionDesignerOutputSchema>, sb: Storyboard, imageIds: Set<string>): string[] {
+  const issues: string[] = [];
+  for (const s of sb.scenes) {
+    const m = out.motions[s.id];
+    if (!m) {
+      issues.push(`missing motion spec for scene ${s.id}`);
+      continue;
+    }
+    if (m.template !== s.type) issues.push(`scene ${s.id} is a ${s.type} scene but its spec uses the ${m.template} template`);
+    if (m.template === "title" && m.logo && !imageIds.has(m.logo)) issues.push(`scene ${s.id}: logo "${m.logo}" is not an asset id`);
+    if (m.template === "image" && !imageIds.has(m.image)) issues.push(`scene ${s.id}: image "${m.image}" is not an asset id`);
+  }
+  for (const id of Object.keys(out.motions)) if (!sb.scenes.some((s) => s.id === id)) issues.push(`unknown scene id ${id}`);
+  if (out.style.logoAssetId && !imageIds.has(out.style.logoAssetId)) issues.push(`logoAssetId "${out.style.logoAssetId}" is not an asset id`);
+  return issues;
+}
+
+const ReviewerOutputSchema = ReviewResultSchema.omit({ stage: true, sceneId: true });
 
 export const OperatorOutputSchema = z.object({
   script: ActionScriptSchema,
@@ -230,7 +275,120 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     }),
   );
   const storyboard = parseOrThrow(StoryboardSchema, await readJson(path.join(runDir, "storyboard.json")), "storyboard.json");
+  const ordered = [...storyboard.scenes].sort((a, b) => a.order - b.order);
+  // Asset id -> absolute image path inside the project (read only).
+  const images: Record<string, string> = {};
+  for (const im of assets.images) {
+    const abs = path.resolve(projectDir, im.path);
+    if (abs.startsWith(projectDir + path.sep) && (await fs.stat(abs).then((x) => x.isFile(), () => false))) images[im.id] = abs;
+  }
 
+  // ---- Reviewer (second check layer) ----
+  let reviewCount = 0;
+  const review = async (req: ReviewRequest): Promise<ReviewResult> => {
+    const dirs = [...new Set(req.images.map((i) => path.dirname(i.path)))];
+    const outDir = path.join(runDir, "review-frames", `${req.stage}-${req.scene?.id ?? "all"}-${++reviewCount}`);
+    const r = await runAgent({
+      name: "reviewer",
+      task: [
+        `Review stage: ${req.stage}${req.scene ? ` — scene ${req.scene.id} (${req.scene.type})` : " — the whole rough cut"}.`,
+        req.scene ? `Scene:\n${JSON.stringify({ narration: req.scene.narration, onScreenText: req.scene.onScreenText, steps: req.scene.steps, acceptance: req.scene.acceptance }, null, 2)}` : "",
+        req.checks ? `Programmatic checks (already passed):\n${req.checks.items.map((i) => `- ${i.name} = ${i.value} (${i.threshold})`).join("\n")}` : "",
+        `Images to look at (open each with Read):\n${req.images.map((i) => `- ${i.path} — ${i.label}`).join("\n")}`,
+        req.notes ?? "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      outputSchema: ReviewerOutputSchema,
+      builtinTools: ["Read"],
+      mcpServers: { review: reviewServer(req.videos ?? {}, outDir) },
+      cwd: path.join(runDir, "work", "reviewer"),
+      additionalDirectories: [...dirs, outDir],
+      logDir: agentLogs,
+      maxTurns: 40,
+      maxBudgetUsd: 3,
+      effort: "medium",
+    });
+    await log(`  reviewer (${req.stage}${req.scene ? " " + req.scene.id : ""}): ${r.output.pass ? "pass" : "fail"}, $${r.costUsd.toFixed(2)}`);
+    return { stage: req.stage, sceneId: req.scene?.id, ...r.output };
+  };
+
+  // ---- Motion Designer ----
+  const imageIds = new Set(Object.keys(images));
+  const preview = async (styleIn: unknown, motionsIn: unknown) => {
+    const parsed = MotionDesignerOutputSchema.safeParse({ style: styleIn, motions: motionsIn });
+    if (!parsed.success) return { ok: false, errors: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) };
+    const issues = motionOutputIssues(parsed.data, storyboard, imageIds);
+    if (issues.length) return { ok: false, errors: issues };
+    const dir = path.join(runDir, "work", "motion-designer", "previews", String(Date.now()));
+    const items = ordered
+      .filter((s) => s.type !== "screen")
+      .map((s) => {
+        const m = parsed.data.motions[s.id];
+        const durationMs = ("durationS" in m ? m.durationS : 3) * 1000;
+        const input: SceneInput = { scene: s, motion: m, durationMs, images };
+        const fps = 30;
+        const frames = s.type === "transition" ? [Math.round((durationMs / 1000) * fps * 0.5)] : [Math.round((durationMs / 1000) * fps * 0.7)];
+        return { input, frames, outPrefix: path.join(dir, s.id) };
+      });
+    const stills = await renderSceneStills(items, parsed.data.style, runDir);
+    return { ok: true, previews: stills, note: "Screen scenes are previewed after recording; supers appear over the product window bottom-left." };
+  };
+
+  const designMotion = async (task: string) => {
+    const r = await runAgent({
+      name: "motion-designer",
+      task,
+      outputSchema: MotionDesignerOutputSchema,
+      builtinTools: ["Read"],
+      mcpServers: { motion: motionServer(preview) },
+      cwd: path.join(runDir, "work", "motion-designer"),
+      additionalDirectories: [projectDir, scenesDir, path.join(runDir, "work", "motion-designer")],
+      logDir: agentLogs,
+      maxTurns: 60,
+      maxBudgetUsd: 6,
+    });
+    const issues = motionOutputIssues(r.output, storyboard, imageIds);
+    if (issues.length) throw new Error(`Motion Designer output is inconsistent: ${issues.join("; ")}`);
+    const previews = (await toolsUsed(r.transcriptPath)).filter((t) => t === "mcp__motion__preview").length;
+    await log(`  motion designer: ${previews} previews, $${r.costUsd.toFixed(2)}, ${r.turns} turns`);
+    return r.output;
+  };
+
+  await step("style", () =>
+    guarded("style", async () => {
+      const shots = (await fs.readdir(path.join(runDir, "work", "director", "shots")).catch(() => [] as string[])).sort().slice(-4);
+      const out = await designMotion(
+        [
+          "Design the visual style and the motion spec of every scene for this demo video.",
+          `Storyboard:\n${JSON.stringify(storyboard, null, 2)}`,
+          `Asset list (brand colors, fonts, images; image files are under ${projectDir}):\n${JSON.stringify(assets, null, 2)}`,
+          `Product screenshots: ${shots.map((f) => path.join(runDir, "work", "director", "shots", f)).join(", ") || "none"}`,
+        ].join("\n\n"),
+      );
+      await writeJson(path.join(runDir, "style.json"), out.style);
+      for (const s of ordered) await writeJson(path.join(scenesDir, s.id, "motion.json"), out.motions[s.id]);
+    }),
+  );
+  const style = parseOrThrow(VisualStyleSchema, await readJson(path.join(runDir, "style.json")), "style.json") as VisualStyle;
+
+  const reviseMotion = async (scene: Scene, issues: string[], current: MotionSpec): Promise<MotionSpec> => {
+    const out = await designMotion(
+      [
+        `Revise the motion spec of scene ${scene.id} only; the Reviewer rejected the rendered scene.`,
+        `Issues:\n- ${issues.join("\n- ")}`,
+        `Current spec for ${scene.id}:\n${JSON.stringify(current, null, 2)}`,
+        "Keep the visual style exactly as it is (return it unchanged) and keep every other scene's spec unchanged.",
+        `Current style:\n${JSON.stringify(style, null, 2)}`,
+        `All current specs:\n${JSON.stringify(Object.fromEntries(await Promise.all(ordered.map(async (s) => [s.id, await readJson(path.join(scenesDir, s.id, "motion.json"))]))), null, 2)}`,
+        `Storyboard:\n${JSON.stringify(storyboard, null, 2)}`,
+        `Asset list:\n${JSON.stringify(assets, null, 2)}`,
+      ].join("\n\n"),
+    );
+    return out.motions[scene.id];
+  };
+
+  // ---- Operator ----
   const operate = async (scene: Scene, extra: string): Promise<ActionScript> => {
     const session = new BrowserSession(path.join(runDir, "work", `operator-${scene.id}`, "shots"), { storageStatePath: loginState });
     try {
@@ -242,6 +400,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
           loginState ? "The browser and rehearsals start already logged in." : "The app needs no login.",
           `Scene:\n${JSON.stringify(scene, null, 2)}`,
           `Estimated duration: ${scene.estimatedDurationS} s. The narration has ${scene.narration.split(/\s+/).length} words.`,
+          "The video zooms in on the elements you act on, so act on the elements the viewer should look at.",
           extra,
         ]
           .filter(Boolean)
@@ -264,9 +423,9 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
 
   await step("rehearse", () =>
     guarded("rehearse", async () => {
-      for (const scene of [...storyboard.scenes].sort((a, b) => a.order - b.order)) {
+      for (const scene of ordered.filter((s) => s.type === "screen")) {
         const st = store.state.scenes[scene.id];
-        if (st.status === "rehearsed" || st.status === "produced" || st.status === "composed") {
+        if (st.status !== "approved") {
           await log(`  ${scene.id}: already rehearsed`);
           continue;
         }
@@ -274,16 +433,22 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         let accepted: ActionScript | null = null;
         for (let attempt = 1; attempt <= 3 && !accepted; attempt++) {
           const script = await operate(scene, extra);
-          // The program re-runs the final script itself; the agent's word is not enough.
-          const check = await rehearseActionScript(script, path.join(scenesDir, scene.id, "rehearsal"), loginState);
+          // Layer 1: the program re-runs the final script itself; the agent's word is not enough.
+          const dir = path.join(scenesDir, scene.id, "rehearsal");
+          const check = await rehearseActionScript(script, dir, loginState);
           const tooLong = check.projectedDurationMs > scene.estimatedDurationS * 1000 * 1.15;
-          if (check.ok && !tooLong) {
-            accepted = script;
-            await writeJson(path.join(scenesDir, scene.id, "action-script.json"), script);
-            await writeJson(path.join(scenesDir, scene.id, "rehearsal.json"), check);
-            await log(`  ${scene.id}: rehearsal ok (${check.steps.length} steps, projected ${check.projectedDurationMs} ms)`);
-          } else {
-            const failed = check.steps.find((s) => !s.ok);
+          const checks = {
+            stage: "rehearsal" as const,
+            sceneId: scene.id,
+            items: [
+              { name: "all_steps_succeeded", value: check.steps.filter((x) => x.ok).length + "/" + script.steps.length, threshold: "all", pass: check.ok },
+              { name: "projected_duration_ms", value: check.projectedDurationMs, threshold: `<= ${Math.round(scene.estimatedDurationS * 1150)}`, pass: !tooLong },
+            ],
+            pass: check.ok && !tooLong,
+          };
+          await writeJson(path.join(scenesDir, scene.id, "checks-rehearsal.json"), checks);
+          if (!checks.pass) {
+            const failed = check.steps.find((x) => !x.ok);
             extra = [
               "Your previous script did not pass DemoPilot's own rehearsal:",
               JSON.stringify(script, null, 2),
@@ -292,12 +457,26 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
               "Fix it.",
             ].join("\n");
             await log(`  ${scene.id}: rehearsal attempt ${attempt} failed${failed ? `: ${failed.error}` : ""}${tooLong ? " (too long)" : ""}`);
+            continue;
+          }
+          // Layer 2: the Reviewer checks the screenshots against the acceptance criteria.
+          const shots = check.steps.filter((x) => x.screenshot).map((x) => ({ path: x.screenshot!, label: `after step ${x.index} (${x.kind}${x.target ? " " + x.target : ""})` }));
+          const verdict = await review({ stage: "rehearsal", scene, images: shots, checks });
+          await writeJson(path.join(scenesDir, scene.id, "review-rehearsal.json"), verdict);
+          if (verdict.pass) {
+            accepted = script;
+            await writeJson(path.join(scenesDir, scene.id, "action-script.json"), script);
+            await writeJson(path.join(scenesDir, scene.id, "rehearsal.json"), check);
+            await log(`  ${scene.id}: rehearsal ok (${check.steps.length} steps, projected ${check.projectedDurationMs} ms), review passed`);
+          } else {
+            extra = `Your previous script ran, but the Reviewer rejected the result:\n- ${verdict.issues.join("\n- ")}\n\nPrevious script:\n${JSON.stringify(script, null, 2)}\n\nFix it.`;
+            await log(`  ${scene.id}: rehearsal attempt ${attempt} rejected by the Reviewer`);
           }
         }
         if (!accepted) {
           st.status = "needs_user";
           await store.save();
-          throw new Error(`scene ${scene.id}: no working action script after 3 Operator attempts`);
+          throw new Error(`scene ${scene.id}: no accepted action script after 3 Operator attempts`);
         }
         st.status = "rehearsed";
         await store.save();
@@ -306,18 +485,18 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     }),
   );
 
-  const { finalPath } = await produceVideo(ctx, {
-    storageStatePath: loginState,
-    repair: async (sceneId, problem, attempt, script) => {
-      const scene = storyboard.scenes.find((s) => s.id === sceneId)!;
-      await log(`  ${sceneId}: asking the Operator to repair the script (attempt ${attempt})`);
-      const fixed = await operate(
-        scene,
-        `The recorder could not use your script:\n${JSON.stringify(script, null, 2)}\n\nProblem: ${problem}\n\nFix the script and rehearse it again.`,
-      );
-      return fixed;
+  const { finalPath } = await produceVideoM3(
+    ctx,
+    { storyboard, assets, style, images, storageStatePath: loginState },
+    {
+      repairScript: async (scene, problem, script) => {
+        await log(`  ${scene.id}: asking the Operator to fix the script`);
+        return operate(scene, `The previous script for this scene has a problem:\n${JSON.stringify(script, null, 2)}\n\nProblem: ${problem}\n\nFix the script and rehearse it again.`);
+      },
+      reviseMotion,
+      review,
     },
-  });
+  );
   await checkSource(ctx, snapshot, "end of run");
   if (opts.exportDir) await exportFinal(ctx, finalPath, opts.exportDir);
   return { runDir, finalPath };
