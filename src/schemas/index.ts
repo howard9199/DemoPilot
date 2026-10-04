@@ -153,3 +153,72 @@ export function parseOrThrow<T>(schema: z.ZodType<T>, data: unknown, label: stri
   }
   return r.data;
 }
+
+// ---- M2: agent outputs (docs/M2-spec.md "Data formats") ----
+
+export const ProjectBriefSchema = z.object({
+  name: z.string().min(1),
+  purpose: z.string().min(1),
+  techStack: z.array(z.string()),
+  hasWebUi: z.boolean(),
+  features: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        title: z.string().min(1),
+        description: z.string(),
+        demoValue: z.enum(["high", "medium", "low"]),
+        reason: z.string(),
+        evidence: z.array(z.string()),
+      }),
+    )
+    .min(1),
+  startup: z.object({
+    summary: z.string(),
+    commands: z.array(z.string()),
+    docs: z.array(z.string()),
+    defaultUrl: z.string().optional(),
+  }),
+  envVars: z.array(z.object({ name: z.string(), required: z.boolean(), purpose: z.string(), present: z.boolean() })),
+  requiresLogin: z.enum(["yes", "no", "unknown"]),
+  loginNotes: z.string().optional(),
+  risks: z.array(z.string()),
+});
+export type ProjectBrief = z.infer<typeof ProjectBriefSchema>;
+
+export const AssetListSchema = z.object({
+  images: z.array(
+    z.object({
+      id: z.string().min(1),
+      path: z.string().min(1),
+      source: z.enum(["project", "user", "generated"]),
+      purpose: z.string(),
+      width: z.number().optional(),
+      height: z.number().optional(),
+    }),
+  ),
+  brand: z.object({ colors: z.array(z.string()), fonts: z.array(z.string()), notes: z.string().optional() }),
+});
+export type AssetList = z.infer<typeof AssetListSchema>;
+
+const LOCAL_URL = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/;
+
+export const DeploymentSchema = z.object({
+  url: z.string().regex(LOCAL_URL, "must be a localhost / 127.0.0.1 URL"),
+  healthy: z.boolean(),
+  method: z.string(),
+  services: z.array(z.object({ kind: z.enum(["compose", "process", "external"]), name: z.string(), stop: z.string().optional() })),
+  login: z.object({
+    required: z.boolean(),
+    storageStatePath: z.string().optional(),
+    account: z.string().optional(),
+    notes: z.string().optional(),
+  }),
+  logs: z.array(z.string()),
+  notes: z.string(),
+});
+export type Deployment = z.infer<typeof DeploymentSchema>;
+
+// Words per second used to turn a scene's estimated duration into a narration word limit.
+export const NARRATION_WORDS_PER_SECOND = 2.4;
+export const wordLimitFor = (estimatedDurationS: number) => Math.floor(estimatedDurationS * NARRATION_WORDS_PER_SECOND);

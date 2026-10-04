@@ -85,9 +85,62 @@ M1 的量測項目：解析度（草稿檢查長寬比）、總長 30 到 60 秒
 | 執行目錄 | 與設計文件相同，另外多了 `run.log`、`preflight.json`、`measure.json`、`measure-final.json`、`subtitles.json`、各 scene 的 `fish-segments.json`（Fish 原始的 timestamps） |
 | `state.json` | `steps` 記錄八個步驟的狀態；`scenes` 記錄每個 scene 的狀態與旁白、錄影是否完成，續跑時以此跳過已完成的 scene |
 
+## M2
+
+### Agent 的執行方式
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 啟動方式 | 每個 agent 呼叫是一個獨立的 Claude Agent SDK `query()` session（`src/agents/runAgent.ts`），由 state machine 在對應步驟啟動 | 依設計文件 §4，agent 之間沒有上下層關係 |
+| 模型 | `claude-opus-5-5`，effort `high`，可用 `DEMOPILOT_MODEL` 覆寫 | 預設使用最新、能力最強的模型 |
+| Prompt 與 skill | `agents/<name>/prompt.md` 為 system prompt；`agents/<name>/skills/*/SKILL.md` 以 SDK 的 local plugin 載入，只開放該 agent 自己的 skill | 每個 agent 有專屬 skill |
+| 隔離 | `settingSources: []`、`permissionMode: "dontAsk"`，只開放明列的工具；以環境變數關閉 Claude Code 的 auto-memory 與內建 skill | 第一次執行時發現 agent 讀到開發機上的 Claude Code 記憶（因為工作目錄在 DemoPilot repo 內），關閉後重跑該步驟 |
+| 輸出 | SDK 的 structured output（JSON schema 由 zod 產生），系統再以 zod 驗證，不通過時在同一個 session 要求修正，最多 3 次 | 交接一律透過結構化產出 |
+| 成本上限 | 每次呼叫設 `maxBudgetUsd`（Analyst 6、Deployer 10、Director 10、Operator 6 美元）與 `maxTurns` | 控制成本 |
+| 訊息紀錄 | 每次呼叫寫入 `.demopilot/<run>/agents/<name>-<n>.jsonl` | 事後檢查 agent 做了什麼（例如 Director 是否實際探索產品） |
+| Operator 的粒度 | 每個 scene 一個 Operator session；系統在 Operator 回傳後自己再演練一次，通過才接受 | 產出與檢查分開，不只相信 agent 的回報 |
+| 錄影失敗的處理 | 錄影失敗或錄影比旁白長 20% 以上時，把錯誤交給 Operator 修正該 scene 的腳本後重錄，每個 scene 最多 3 次 | 依設計文件 §3 的重試規則 |
+| 審核點 | M2 沒有網站，分鏡由系統自動核准（`planned` → `approved`） | 審核點在 M4 |
+
+### 專案資料夾與 secrets 的保護
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 原始碼快照 | git repo：記錄限於專案路徑的 `git status --porcelain -uall`，並備份已修改與未追蹤的檔案；非 git 資料夾：記錄所有檔案的雜湊（略過 node_modules 等）。被 git ignore 的檔案不在比對範圍 | 資料庫、cache 不算程式；專案可能是某個 repo 的子資料夾 |
+| 比對時機 | 每個 agent 步驟前後、整個 run 結束時，結果寫入 `source-checks.log` | 依設計文件 §2 |
+| 還原 | git repo 可還原（乾淨的追蹤檔從 HEAD、原本已修改的檔案從備份、新增的檔案刪除）；非 git 資料夾只停止並列出差異 | 非 git 資料夾若要還原，必須完整備份，等同複製專案 |
+| `.env` 與金鑰 | 以 PreToolUse hook 拒絕 Read 讀取 `.env`、`.pem` 等檔案；Grep 沒有指定 glob 時自動排除這些檔案；Analyst 改用 `env_names` 工具只看變數名稱 | 測試發現 SDK 的路徑權限規則擋不住工作目錄以外的絕對路徑，directory-wide Grep 也會讀到 `.env` |
+| Shell 防護 | 擋下 git 寫入、tunnel（cloudflared、ngrok）、sudo、刪除 docker image/volume；會改變狀態的 `docker compose` 必須使用 `-p demopilot-*`，`docker stop/rm/kill` 只能作用於 `demopilot-*` 容器；輸出遮蔽專案與 DemoPilot `.env` 中的值 | BadmintonGPT 的 compose 檔含 cloudflared 與固定的 container 名稱，誤用會改到正式環境 |
+| Deployer 的檔案 | 只能寫入 `.demopilot/<run>/deploy/`（compose override、log） | 不寫入專案資料夾 |
+
+### BadmintonGPT 的部署結果
+
+Deployer 自行決定以 compose project `demopilot-badmintongpt` 啟動 `gateway` 與 `badminton-db`，override 檔放在 run 目錄，重用既有的 image（`--no-build`），WebUI 綁在 `127.0.0.1` 的空閒 port，沒有啟動 cloudflared。部署後服務保持執行，之後的 run 不會自動關閉。
+
+### 登入流程的驗證對象
+
+BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入，無法驗證「處理需要登入的專案」。因此在 DemoPilot repo 內加入一個需要註冊與登入的小型筆記 app `test-apps/notes-app`（Jotter，無相依套件、資料存在記憶體），用它驗證 Deployer 透過產品的註冊流程建立 demo 帳號、保存登入狀態，以及演練與錄影重用登入狀態。
+
+### 分鏡規則（由程式檢查）
+
+3 或 4 個 scene、全部是 `screen` 類型、id 為 `s01` 起的連號、每個 scene 預估 8 到 16 秒、總長 30 到 60 秒、旁白字數上限 = floor(預估秒數 × 2.4)，旁白不超過上限。預設目標長度 45 秒，可用 `--duration` 調整。
+
+### 完整執行的計算方式
+
+以 `--stop-after` 分段執行同一個 run id 並在中間檢查產出，算作一次完整執行。
+
+### 資料格式與設計文件的差異（M2）
+
+- 新增 `brief.json`、`assets.json`、`deployment.json`（格式見 `docs/M2-spec.md`），以及 `source-snapshot.json`、`source-checks.log`、`agents/*.jsonl`、`scenes/<id>/rehearsal.json`。
+- `state.json` 增加 `kind`（`fixture` 或 `auto`）與 `stepOrder`。
+- 素材清單的品牌配色與字體在 M2 留空，M3 填入。
+
 ## 待使用者確認
 
 1. **影片片段檢索沒有放進 demo。** 這是 BadmintonGPT 最有畫面的功能，但在本機實例上回應約 60 秒且多次回傳無法播放的影片。若希望 demo 包含它，需要先確認遠端的 video retrieval 服務是否穩定。
 2. **本機實例的對話紀錄會累積。** 每次錄影都會在左側欄新增一筆對話，所以三次執行的側欄內容不同。若希望畫面完全一致，可以在每次錄影前重建 `demopilot-bgpt` 的 volume（M2 的 Deployer 可以處理）。
 3. **旁白聲音** 目前使用 Fish Audio 公開聲音「Adrian」，可改成其他聲音或自己的聲音模型。
 4. **Remotion 在 Docker 中 render。** 若使用者的機器 glibc 夠新，可以改成直接在本機 render。
+5. **登入流程以 DemoPilot 自帶的測試 app 驗證。** BadmintonGPT 在正式設定下不需要登入；若希望以 BadmintonGPT 驗證登入（例如關閉 `NANOBOT_WEBUI_TRUST_PROXY` 的 token 登入），需要使用者提供登入方式。
+6. **Deployer 啟動的服務在 run 結束後保持執行**（`deployment.json` 有停止指令）。是否要在 run 結束時自動關閉，待使用者決定。
+7. **Agent 探索產品時會在 demo 實例留下對話紀錄**，錄影畫面的側欄會看到這些對話。可在錄影前重建 demo 實例的 volume 來清空。

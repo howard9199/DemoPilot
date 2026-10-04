@@ -5,8 +5,13 @@ import path from "node:path";
 import { z } from "zod";
 import { SceneStatusSchema } from "../schemas/index.js";
 
-export const STEP_NAMES = ["preflight", "load", "narration", "record", "subtitles", "draft", "measure", "final"] as const;
-export type StepName = (typeof STEP_NAMES)[number];
+// Steps shared by every pipeline: producing the video from a storyboard and action scripts.
+export const PRODUCE_STEPS = ["narration", "record", "subtitles", "draft", "measure", "final"] as const;
+// M1: hand-written fixture.
+export const STEP_NAMES = ["preflight", "load", ...PRODUCE_STEPS] as const;
+// M2: agents plan the video for a project folder.
+export const AUTO_STEP_NAMES = ["preflight", "snapshot", "analyze", "deploy", "direct", "rehearse", ...PRODUCE_STEPS] as const;
+export type StepName = (typeof STEP_NAMES)[number] | (typeof AUTO_STEP_NAMES)[number];
 
 const StepStateSchema = z.object({
   status: z.enum(["pending", "running", "done", "failed"]),
@@ -26,6 +31,8 @@ const SceneStateSchema = z.object({
 
 export const RunStateSchema = z.object({
   runId: z.string(),
+  kind: z.enum(["fixture", "auto"]).default("fixture"),
+  stepOrder: z.array(z.string()).optional(),
   fixtureDir: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -59,14 +66,17 @@ export class StateStore {
     }
   }
 
-  static fresh(runId: string, fixtureDir: string): RunState {
+  static fresh(runId: string, fixtureDir: string, kind: "fixture" | "auto" = "fixture"): RunState {
     const now = new Date().toISOString();
+    const steps: readonly string[] = kind === "auto" ? AUTO_STEP_NAMES : STEP_NAMES;
     return {
       runId,
+      kind,
+      stepOrder: [...steps],
       fixtureDir,
       createdAt: now,
       updatedAt: now,
-      steps: Object.fromEntries(STEP_NAMES.map((n) => [n, { status: "pending" as const, attempts: 0 }])),
+      steps: Object.fromEntries(steps.map((n) => [n, { status: "pending" as const, attempts: 0 }])),
       scenes: {},
       outputs: {},
     };
@@ -113,8 +123,9 @@ export class StateStore {
 
   // Invalidates a step and every later step (used when inputs change).
   async resetFrom(name: StepName) {
-    const i = STEP_NAMES.indexOf(name);
-    for (const n of STEP_NAMES.slice(i)) this.state.steps[n] = { status: "pending", attempts: 0 };
+    const order = this.state.stepOrder ?? [...STEP_NAMES];
+    const i = order.indexOf(name);
+    for (const n of order.slice(i)) this.state.steps[n] = { status: "pending", attempts: 0 };
     await this.save();
   }
 }

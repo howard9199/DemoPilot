@@ -1,0 +1,8 @@
+{
+  "name": "jotter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A tiny note-taking app (DemoPilot login test target)",
+  "scripts": { "start": "node server.js" },
+  "license": "MIT"
+}

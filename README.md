@@ -10,6 +10,7 @@ report in `REPORT.md`.
 | Milestone | What works |
 | --- | --- |
 | M1 minimal pipeline | Hand-written storyboard + action scripts → preflight, TTS with word timestamps, headless screen recording with click log and sync marker, subtitles, Remotion compose, quality checks, resumable state machine |
+| M2 content automation | `demopilot auto <project-dir>`: Analyst, Deployer, Director and Operator agents (Claude Agent SDK) read the project, deploy it in place, plan the storyboard and write rehearsed action scripts; the project folder is protected by source snapshots |
 
 ## Requirements
 
@@ -39,6 +40,9 @@ docker build -t demopilot-render:1 -f docker/render.Dockerfile docker
 # Render a video from a fixture (storyboard.json + action-scripts/<scene>.json)
 ./bin/demopilot.mjs run fixtures/badmintongpt [--run-id <id>] [--export out/m1]
 
+# Let the agents do everything for a local project folder (M2)
+./bin/demopilot.mjs auto ~/path/to/project [--run-id <id>] [--duration 45] [--export out/m2]
+
 # Resume an interrupted run: run again with the same id
 ./bin/demopilot.mjs run fixtures/badmintongpt --run-id <id>
 
@@ -66,6 +70,33 @@ measure.json, measure-final.json
 out/draft.mp4, out/final.mp4
 ```
 
+## Agents (M2)
+
+Each agent is a pre-defined Claude Agent SDK session started by the state
+machine at its step (`src/agents/runAgent.ts`). Prompts and skills live in
+`agents/<name>/` (`prompt.md`, `skills/<skill>/SKILL.md`, loaded as a local
+plugin). Tools are in-process MCP servers (`src/mcp/`).
+
+| Agent | Built-in tools | DemoPilot tools | Output |
+| --- | --- | --- | --- |
+| Analyst | Read, Glob, Grep | `project` (images, git summary, env names) | `brief.json`, `assets.json` |
+| Deployer | Read, Glob, Grep | `shell` (guarded), `browser` | `deployment.json`, login state |
+| Director | Read | `browser` | `storyboard.json` |
+| Operator | Read | `browser`, `rehearse` | `scenes/<id>/action-script.json` |
+
+Safety rails: agents cannot read `.env` files or keys (a PreToolUse hook),
+shell output is masked with the values from `.env` files, the shell guard blocks
+git writes, public tunnels and docker operations outside `demopilot-*`
+projects/containers, and every agent step is bracketed by a source snapshot of
+the project folder (any change stops the run and is restored).
+
+The model defaults to `claude-opus-5-5` (override with `DEMOPILOT_MODEL`).
+
+## Test apps
+
+`test-apps/notes-app` ("Jotter") is a dependency-free note app whose features
+sit behind sign-up and sign-in. It is the test target for the login flow.
+
 ## Fixture: BadmintonGPT
 
 `fixtures/badmintongpt` targets a local BadmintonGPT instance started from its
@@ -84,18 +115,25 @@ The WebUI is then at http://127.0.0.1:18771/.
 ```
 src/
   cli.ts              command line
-  pipeline/           state machine (state.json) and step definitions
+  agents/runAgent.ts  Claude Agent SDK wrapper (one session per agent call)
+  mcp/                in-process MCP servers exposing tools to agents
+  pipeline/           state machine (state.json): run.ts (M1), auto.ts (M2), produce.ts (shared)
   schemas/            zod schemas for every JSON format
   tools/
     preflight/        environment checks with fixes
-    browser/          visible-name element locator
+    guard/            source snapshot / diff / restore for the project folder
+    shell/            guarded shell, background processes, secret masking
+    rehearse/         replays an action script with screenshots, no recording
+    browser/          visible-name element locator, interactive browser session for agents
     recorder/         Playwright recording, click log, sync marker, retiming
     tts/              Fish Audio TTS with timestamps, word alignment
     subtitles/        cue grouping and line wrapping, WebVTT
     compose/          Remotion render (runs in Docker)
     measure/          duration/subtitle checks, click-sync verification
   remotion/           Remotion composition
+agents/<name>/        prompts and skills (analyst, deployer, director, operator)
 fixtures/badmintongpt/
+test-apps/notes-app/
 scripts/              one-off verification scripts
 tests/                unit tests (vitest)
 ```

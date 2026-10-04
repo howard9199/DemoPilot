@@ -1,14 +1,17 @@
 // DemoPilot command line.
 //   demopilot run <fixture-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>]
+//   demopilot auto <project-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>] [--duration <s>]
 //   demopilot preflight
 //   demopilot verify <run-id>...
 import { parseArgs } from "node:util";
 import { runPipeline, StopRequested } from "./pipeline/run.js";
+import { runAuto } from "./pipeline/auto.js";
 import { preflight } from "./tools/preflight/index.js";
 import { sceneSpread, verifyRun } from "./tools/measure/verifyRuns.js";
 
 const USAGE = `Usage:
   demopilot run <fixture-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>]
+  demopilot auto <project-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>] [--duration <s>]
   demopilot preflight
   demopilot verify <run-id>...`;
 
@@ -29,6 +32,36 @@ async function main() {
     const spreadOk = !spread || Object.values(spread).every((v) => v < 0.1);
     console.log(`click sync within 2 frames: ${syncOk ? "PASS" : "FAIL"}; scene length spread < 10%: ${spread ? (spreadOk ? "PASS" : "FAIL") : "n/a"}`);
     process.exit(syncOk && spreadOk ? 0 : 1);
+  }
+  if (cmd === "auto") {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        "run-id": { type: "string" },
+        "stop-after": { type: "string" },
+        export: { type: "string" },
+        duration: { type: "string" },
+      },
+    });
+    if (positionals.length !== 1) throw new Error(USAGE);
+    try {
+      const r = await runAuto({
+        projectDir: positionals[0],
+        runId: values["run-id"],
+        stopAfter: values["stop-after"],
+        exportDir: values.export,
+        targetDurationS: values.duration ? Number(values.duration) : undefined,
+      });
+      console.log(`\nDone: ${r.finalPath}`);
+    } catch (e) {
+      if (e instanceof StopRequested) {
+        console.log(`\n${e.message} (re-run with the same --run-id to continue)`);
+        process.exit(3);
+      }
+      throw e;
+    }
+    return;
   }
   if (cmd === "run") {
     const { values, positionals } = parseArgs({

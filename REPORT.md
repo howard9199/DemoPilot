@@ -7,6 +7,7 @@
 | 階段 | 狀態 | Tag | 影片 |
 | --- | --- | --- | --- |
 | M1 最小 pipeline | 完成 | `m1-done` | `out/m1/` |
+| M2 內容自動化 | 完成 | `m2-done` | `out/m2/` |
 
 ## M1 最小 pipeline
 
@@ -78,3 +79,44 @@ DPR 1 的錄影與無損截圖幾乎一樣模糊，代表問題在解析度本�
 - **字幕會蓋住產品畫面底部的輸入框。** M3 加入視窗背景與縮放後可以讓出字幕的位置。
 - **加速的等待區間倍率較高**（s03 約 10 倍），畫面上的「Thinking」動畫會閃動。
 - **Playwright 錄影是 25 fps、VP8 約 1 Mbps。** 1080p 靜態畫面清楚，但快速捲動時有壓縮痕跡。
+
+## M2 內容自動化
+
+規格：`docs/M2-spec.md`。指令：`./bin/demopilot.mjs auto <專案資料夾>`。
+
+### 完成條件
+
+| # | 完成條件 | 結果 | 證據 |
+| --- | --- | --- | --- |
+| 1 | `demopilot auto ~/ssd1/badmintonGPT` 在沒有手寫 fixture、沒有預先啟動服務的情況下，產出通過 schema 驗證的 brief、分鏡與 action script，並輸出通過量測的 `final.mp4` | 通過 | 執行 `m2-r1`：開始前先關閉 M1 手動啟動的實例。Analyst 列出 8 個功能，Director 規劃 3 個 scene（資料庫查詢、兩位選手的擊球比較圖、網路搜尋世界排名），Operator 產出 3 份腳本。影片 `out/m2/m2-r1.mp4`：1920×1080、45.7 秒、英文旁白與字幕，`measure-final.json` 全部通過，每個 scene 都在第一次錄影就成功 |
+| 2 | Deployer 從原資料夾啟動 BadmintonGPT，health check 通過，原資料夾的原始碼快照前後一致 | 通過 | Deployer 以 `docker compose -p demopilot-badmintongpt`、run 目錄內的 override 檔、既有 image 啟動 `gateway` 與 `badminton-db`，綁在 `127.0.0.1:18870`，沒有啟動 cloudflared，正式環境的容器沒有變動。`source-checks.log` 的 9 次比對全部為 unchanged；BadmintonGPT 的 `git status` 雜湊與 M1 開始前相同 |
+| 3 | 處理需要登入的專案 | 通過 | 執行 `m2-r2-jotter`（`test-apps/notes-app`）：Analyst 判斷需要登入；Deployer 以背景程序啟動 app，透過產品自己的「Create account」頁面建立 `demo@example.com`，再以 `browser_save_login` 保存登入狀態。Director、Operator 的瀏覽器、演練與錄影都重用登入狀態，影片 `out/m2/m2-r2-jotter.mp4`（34.2 秒）每個畫面右上角都是「Signed in as Demo User」 |
+| 4 | Director 的旁白只描述實際探索過的功能 | 通過 | 系統從訊息紀錄檢查 Director 的瀏覽器操作次數（BadmintonGPT 19 次、Jotter 14 次），為 0 時會停止。每個 scene 的腳本都由系統重新演練成功後才接受 |
+| 5 | Shell 防護、原始碼快照比對與還原、新資料格式的 schema 都有單元測試 | 通過 | `pnpm test`：57 個測試全部通過（新增 `tests/guards.test.ts`、`tests/m2-schemas.test.ts`） |
+| 6 | 各 agent 的 prompt 與 skill 以英文放在 repo 的 `agents/` | 通過 | `agents/{analyst,deployer,director,operator}/`：4 份 prompt、10 個 skill |
+
+### 完整執行 pipeline 的次數與花費
+
+共 2 次（上限 10 次）：
+
+| 次 | 對象 | 結果 | Claude 花費 |
+| --- | --- | --- | --- |
+| 1 | BadmintonGPT | 成功。以 `--stop-after` 分段執行並檢查每個 agent 的產出；途中修正兩個問題後續跑：專案路徑經過 symlink（`~/ssd1` → `/mnt/ssd1`）導致快照失敗、agent 讀到開發機的 Claude Code 記憶（重跑 analyze） | 約 3.98 美元 |
+| 2 | Jotter（登入測試 app） | 成功 | 約 1.39 美元 |
+
+另外，在完整執行之前以小型測試確認了 SDK 的工具、skill、structured output，以及 `.env` 的讀取防護（第一版的路徑規則擋不住，改用 hook，見 DECISIONS.md）。
+
+### 與設計文件的差異
+
+- 登入流程以 DemoPilot 自帶的測試 app 驗證，不是 BadmintonGPT（BadmintonGPT 的正式設定不需要登入）。
+- Director 在 M2 只產生 `screen` 類型的 scene，title card 等留到 M3。
+- 分鏡沒有使用者審核，由系統自動核准（審核點在 M4）。
+- 錄影仍由系統的錄影工具重播腳本；Operator 負責演練與在錄影失敗時修正腳本。
+
+### 已知問題
+
+- **有狀態的 app 會累積演練資料。** Jotter 的筆記在 Operator 演練與錄影之間累積，影片中出現重複的筆記。設計文件要求固定的 seed data；目前 Deployer 不會在錄影前重設資料。可在 M3 之後讓 Deployer 提供「重設資料」的指令，在每個 scene 錄影前執行。
+- **Agent 探索會在 demo 實例留下對話。** BadmintonGPT 影片的側欄可以看到 Director、Operator 探索時建立的對話。
+- **AI 產品的回答內容每次不同。** BadmintonGPT 第二個 scene 的圖表在演練與錄影時不同，但都符合驗收條件。
+- **部署後的服務不會自動關閉。** `deployment.json` 記錄了停止指令。
+- **Operator 的每個 scene 約需 2 到 9 分鐘**（主要是等待 AI 回應與反覆演練）。
