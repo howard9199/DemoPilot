@@ -1,0 +1,61 @@
+{
+  "language": "en",
+  "targetDurationS": 40,
+  "resolution": {
+    "width": 1920,
+    "height": 1080
+  },
+  "scenes": [
+    {
+      "id": "s01",
+      "order": 1,
+      "type": "screen",
+      "narration": "BadmintonGPT is an assistant for badminton match analysis. Ask a question in plain English, like which player has played the most matches, and it answers from its match database.",
+      "narrationWordLimit": 34,
+      "steps": [
+        "Type a question about the match database into the message box",
+        "Send it and wait for the answer"
+      ],
+      "acceptance": [
+        "The typed question is visible in the conversation",
+        "An answer from the assistant appears below the question"
+      ],
+      "estimatedDurationS": 13,
+      "status": "approved"
+    },
+    {
+      "id": "s02",
+      "order": 2,
+      "type": "screen",
+      "narration": "It also gives tactical advice. Ask how Tai Tzu-ying should prepare to face Chen Yufei, and it lays out a short, structured game plan.",
+      "narrationWordLimit": 30,
+      "steps": [
+        "Ask how one player should prepare to face another",
+        "Wait for the structured answer"
+      ],
+      "acceptance": [
+        "The tactical question is visible",
+        "A structured answer (a list of points) appears in the reply"
+      ],
+      "estimatedDurationS": 11,
+      "status": "approved"
+    },
+    {
+      "id": "s03",
+      "order": 3,
+      "type": "screen",
+      "narration": "Need a comparison? Ask for a chart. Here it counts the smashes of Tai Tzu-ying and Chen Yufei, and draws the bar chart right in the conversation.",
+      "narrationWordLimit": 30,
+      "steps": [
+        "Ask for a bar chart comparing two players' total smashes",
+        "Wait for the reply with the chart"
+      ],
+      "acceptance": [
+        "The question asking for a chart is visible",
+        "A bar chart appears in the assistant's reply"
+      ],
+      "estimatedDurationS": 12,
+      "status": "approved"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "sceneId": "s01",
+  "startUrl": "http://127.0.0.1:18771/",
+  "viewport": { "width": 1920, "height": 1080 },
+  "steps": [
+    { "kind": "pause", "ms": 800 },
+    { "kind": "type", "target": "Message input", "text": "Which player has played the most matches in the database?", "charDelayMs": 30, "group": "ask", "afterMs": 400 },
+    { "kind": "click", "target": "Send message", "group": "ask", "afterMs": 300 },
+    { "kind": "waitFor", "target": "Copy reply", "timeoutMs": 150000, "maxShownMs": 2500 },
+    { "kind": "pause", "ms": 1500 }
+  ]
+}

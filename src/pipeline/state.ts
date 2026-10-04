@@ -1,0 +1,120 @@
+// Persistent run state (state.json). Written after every step and every scene
+// so an interrupted run resumes where it stopped.
+import fs from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import { SceneStatusSchema } from "../schemas/index.js";
+
+export const STEP_NAMES = ["preflight", "load", "narration", "record", "subtitles", "draft", "measure", "final"] as const;
+export type StepName = (typeof STEP_NAMES)[number];
+
+const StepStateSchema = z.object({
+  status: z.enum(["pending", "running", "done", "failed"]),
+  startedAt: z.string().optional(),
+  finishedAt: z.string().optional(),
+  error: z.string().optional(),
+  attempts: z.number().int().default(0),
+});
+
+const SceneStateSchema = z.object({
+  status: SceneStatusSchema,
+  narration: z.object({ durationMs: z.number(), finishedAt: z.string() }).optional(),
+  recording: z
+    .object({ durationMs: z.number(), finishedAt: z.string(), attempts: z.number().int() })
+    .optional(),
+});
+
+export const RunStateSchema = z.object({
+  runId: z.string(),
+  fixtureDir: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  steps: z.record(z.string(), StepStateSchema),
+  scenes: z.record(z.string(), SceneStateSchema),
+  outputs: z.record(z.string(), z.string()).default({}),
+});
+export type RunState = z.infer<typeof RunStateSchema>;
+export type SceneState = z.infer<typeof SceneStateSchema>;
+
+export class StateStore {
+  constructor(public readonly runDir: string, public state: RunState) {}
+
+  static file(runDir: string) {
+    return path.join(runDir, "state.json");
+  }
+
+  static async open(runDir: string, init: () => RunState): Promise<StateStore> {
+    await fs.mkdir(runDir, { recursive: true });
+    try {
+      const raw = JSON.parse(await fs.readFile(StateStore.file(runDir), "utf8"));
+      const st = RunStateSchema.parse(raw);
+      // A step that was "running" when the process died is retried.
+      for (const s of Object.values(st.steps)) if (s.status === "running") s.status = "pending";
+      return new StateStore(runDir, st);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      const store = new StateStore(runDir, init());
+      await store.save();
+      return store;
+    }
+  }
+
+  static fresh(runId: string, fixtureDir: string): RunState {
+    const now = new Date().toISOString();
+    return {
+      runId,
+      fixtureDir,
+      createdAt: now,
+      updatedAt: now,
+      steps: Object.fromEntries(STEP_NAMES.map((n) => [n, { status: "pending" as const, attempts: 0 }])),
+      scenes: {},
+      outputs: {},
+    };
+  }
+
+  // Atomic write: temp file + rename, so a crash never leaves a torn state.json.
+  async save(): Promise<void> {
+    this.state.updatedAt = new Date().toISOString();
+    const f = StateStore.file(this.runDir);
+    await fs.writeFile(f + ".tmp", JSON.stringify(this.state, null, 2));
+    await fs.rename(f + ".tmp", f);
+  }
+
+  step(name: StepName) {
+    return this.state.steps[name];
+  }
+
+  isDone(name: StepName) {
+    return this.state.steps[name]?.status === "done";
+  }
+
+  async begin(name: StepName) {
+    const s = this.state.steps[name];
+    s.status = "running";
+    s.startedAt = new Date().toISOString();
+    s.attempts += 1;
+    delete s.error;
+    await this.save();
+  }
+
+  async finish(name: StepName) {
+    const s = this.state.steps[name];
+    s.status = "done";
+    s.finishedAt = new Date().toISOString();
+    await this.save();
+  }
+
+  async fail(name: StepName, err: unknown) {
+    const s = this.state.steps[name];
+    s.status = "failed";
+    s.error = String(err instanceof Error ? err.message : err).slice(0, 4000);
+    await this.save();
+  }
+
+  // Invalidates a step and every later step (used when inputs change).
+  async resetFrom(name: StepName) {
+    const i = STEP_NAMES.indexOf(name);
+    for (const n of STEP_NAMES.slice(i)) this.state.steps[n] = { status: "pending", attempts: 0 };
+    await this.save();
+  }
+}

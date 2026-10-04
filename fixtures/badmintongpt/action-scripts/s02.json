@@ -1,0 +1,38 @@
+{
+  "sceneId": "s02",
+  "startUrl": "http://127.0.0.1:18771/",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "steps": [
+    {
+      "kind": "pause",
+      "ms": 600
+    },
+    {
+      "kind": "type",
+      "target": "Message input",
+      "text": "How should Tai Tzu-ying prepare to face Chen Yufei? Keep it brief.",
+      "charDelayMs": 28,
+      "group": "ask",
+      "afterMs": 400
+    },
+    {
+      "kind": "click",
+      "target": "Send message",
+      "group": "ask",
+      "afterMs": 300
+    },
+    {
+      "kind": "waitFor",
+      "target": "Copy reply",
+      "timeoutMs": 180000,
+      "maxShownMs": 2500
+    },
+    {
+      "kind": "pause",
+      "ms": 2500
+    }
+  ]
+}

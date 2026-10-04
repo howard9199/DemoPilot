@@ -1,0 +1,12 @@
+# Local, isolated BadmintonGPT instance for DemoPilot runs.
+# Used together with the project's own docker-compose.yml (run in place, never modified):
+#   docker compose -p demopilot-bgpt --project-directory ~/ssd1/badmintonGPT \
+#     -f ~/ssd1/badmintonGPT/docker-compose.yml -f fixtures/badmintongpt/compose.override.yml \
+#     up -d --no-build gateway badminton-db
+services:
+  gateway:
+    container_name: demopilot-bgpt-gateway
+    ports:
+      - "127.0.0.1:18771:8765"
+  badminton-db:
+    container_name: demopilot-bgpt-db
