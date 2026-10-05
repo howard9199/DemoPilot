@@ -130,6 +130,17 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       resetSteps = resetFrom(state, "subtitles");
       break;
     }
+    case "accept": {
+      const s = sceneOf(change.sceneId);
+      const st = sceneState(s.id);
+      st.approvedClip = change.clipHash;
+      st.acceptedClip = change.clipHash;
+      st.status = "produced";
+      delete st.motionRequest;
+      affected = [s.id];
+      resetSteps = resetFrom(state, "scenes");
+      break;
+    }
     case "replan": {
       state.replanRequest = change.instructions;
       affected = storyboard.scenes.map((s) => s.id);

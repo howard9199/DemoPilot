@@ -304,6 +304,8 @@ export const ChangeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("order"), sceneIds: z.array(z.string()).min(1) }),
   z.object({ type: z.literal("remove"), sceneId: z.string() }),
   z.object({ type: z.literal("replan"), instructions: z.string().min(1) }),
+  // The user takes a version of a scene that did not pass the checks.
+  z.object({ type: z.literal("accept"), sceneId: z.string(), clipHash: z.string().min(1) }),
 ]);
 export type Change = z.infer<typeof ChangeSchema>;
 

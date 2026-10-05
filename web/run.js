@@ -10,8 +10,10 @@ const summary = h("section", { class: "card" });
 const steps = h("section", { class: "card" });
 const scenes = h("section", { class: "card" });
 const changes = h("section", { class: "card" });
+// Scenes that could not be finished: the user picks a version or asks for something else.
+const decisions = h("div", {});
 const log = h("pre", { class: "log" });
-app.append(summary, steps, scenes, changes, h("section", { class: "card" }, h("h2", {}, "Log"), log));
+app.append(summary, decisions, steps, scenes, changes, h("section", { class: "card" }, h("h2", {}, "Log"), log));
 
 const last = {};
 const update = (key, el, data, draw) => {
@@ -31,8 +33,28 @@ const stopDeployment = async () => {
   }
 };
 
+const accept = async (point, sceneId, clipHash) => {
+  try {
+    await api.edit(runId, point, { changes: [{ type: "accept", sceneId, clipHash }] });
+    flash(`Using that version of ${sceneId}. DemoPilot continues.`, "ok");
+    render();
+  } catch (e) {
+    flash(`Error: ${e.message}`, "bad");
+  }
+};
+
 const render = async () => {
   const run = await api.getRun(runId);
+  const point = run.waiting ?? "review-roughcut";
+  update("decisions", decisions, { busy: run.status === "running", scenes: run.scenes.filter((s) => s.status === "needs_user" && s.attempts.length) }, (d) =>
+    d.busy ? [] : d.scenes.map((s) =>
+      h("section", { class: "card" }, h("h2", {}, `${s.sceneId} needs your decision`),
+        h("p", { class: "note" }, "No version of this scene passed the checks. Use one of them anyway, or ask for something different with the feedback box on the ",
+          h("a", { href: `${POINTS.find((p) => p[0] === point)[1]}?id=${runId}` }, "review page"), "."),
+        ...s.attempts.map((a, i) => h("div", { class: "attempt" },
+          a.sheet ? h("a", { href: a.sheet, target: "_blank" }, h("img", { src: a.sheet, style: "width:100%;max-width:720px" })) : null,
+          h("ul", { class: "note" }, ...a.issues.map((t) => h("li", {}, t))),
+          a.canAccept ? h("button", { onclick: () => accept(point, s.sceneId, a.clipHash) }, `Use version ${i + 1} anyway`) : null)))));
   const lines = (await api.getLog(runId)).lines;
   update("summary", summary, { project: run.project, status: run.status, waiting: run.waiting, error: run.runner?.error, final: run.outputs.final, deployment: run.deployment }, (d) => [
     h("div", {}, h("b", {}, "Project: "), d.project),

@@ -34,7 +34,7 @@ import { rehearseActionScript } from "../tools/rehearse/index.js";
 import { httpCheck, readSecrets } from "../tools/shell/index.js";
 import { diffSource, restoreSource, snapshotSource, type SourceSnapshot } from "../tools/guard/source.js";
 import { StateStore } from "./state.js";
-import { exportFinal, makeRunContext, readJson, StopRequested, WaitingForUser, type RunContext } from "./produce.js";
+import { exportFinal, makeRunContext, NeedsUser, readJson, StopRequested, WaitingForUser, type RunContext } from "./produce.js";
 import { produceVideoM3, type ReviewRequest } from "./produce3.js";
 import { changesForCurrentPlan, DEFAULT_TARGET_DURATION_S } from "./changes.js";
 import { renderSceneStills, type SceneInput } from "../tools/compose/scenes.js";
@@ -103,7 +103,8 @@ export const DirectorStoryboardSchema = StoryboardSchema.superRefine((sb, ctx) =
 });
 
 // Motion Designer output, checked against the storyboard and asset list.
-export const MotionDesignerOutputSchema = z.object({ style: VisualStyleSchema, motions: z.record(z.string(), MotionSpecSchema) });
+// `blocker`: on a fix, the agent's message to the user when no fix is possible.
+export const MotionDesignerOutputSchema = z.object({ style: VisualStyleSchema, motions: z.record(z.string(), MotionSpecSchema), blocker: z.string().optional() });
 export function motionOutputIssues(out: z.infer<typeof MotionDesignerOutputSchema>, sb: Storyboard, imageIds: Set<string>): string[] {
   const issues: string[] = [];
   for (const s of sb.scenes) {
@@ -138,6 +139,7 @@ export const OperatorOutputSchema = z.object({
   script: ActionScriptSchema,
   projectedDurationMs: z.number(),
   notes: z.string(),
+  blocker: z.string().optional(),
 });
 
 // ---- helpers ----
@@ -505,24 +507,28 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   await gate("review-storyboard", () => renderPreviews(path.join(runDir, "review", "storyboard")));
   const style = parseOrThrow(VisualStyleSchema, await readJson(path.join(runDir, "style.json")), "style.json") as VisualStyle;
 
-  const reviseMotion = async (scene: Scene, issues: string[], current: MotionSpec): Promise<MotionSpec> => {
+  const reviseMotion = async (scene: Scene, issues: string[], current: MotionSpec, history = ""): Promise<MotionSpec> => {
     const out = await designMotion(
       [
         `Revise the motion spec of scene ${scene.id} only; the Reviewer rejected the rendered scene.`,
         `Issues:\n- ${issues.join("\n- ")}`,
         `Current spec for ${scene.id}:\n${JSON.stringify(current, null, 2)}`,
+        history,
         "Keep the visual style exactly as it is (return it unchanged) and keep every other scene's spec unchanged.",
         `Current style:\n${JSON.stringify(style, null, 2)}`,
         `All current specs:\n${JSON.stringify(Object.fromEntries(await Promise.all(ordered.map(async (s) => [s.id, await readJson(path.join(scenesDir, s.id, "motion.json"))]))), null, 2)}`,
         `Storyboard:\n${JSON.stringify(storyboard, null, 2)}`,
         `Asset list:\n${JSON.stringify(assets, null, 2)}`,
-      ].join("\n\n"),
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     );
+    if (history && out.blocker) throw new NeedsUser(out.blocker);
     return out.motions[scene.id];
   };
 
   // ---- Operator ----
-  const operate = async (scene: Scene, extra: string): Promise<ActionScript> => {
+  const operate = async (scene: Scene, extra: string, history = ""): Promise<ActionScript> => {
     const session = new BrowserSession(path.join(runDir, "work", `operator-${scene.id}`, "shots"), { storageStatePath: loginState });
     try {
       const r = await runAgent({
@@ -535,6 +541,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
           `Estimated duration: ${scene.estimatedDurationS} s. The narration has ${scene.narration.split(/\s+/).length} words.`,
           "The video zooms in on the elements you act on, so act on the elements the viewer should look at.",
           extra,
+          history,
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -548,6 +555,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         maxBudgetUsd: 6,
       });
       await log(`  operator ${scene.id}: projected ${r.output.projectedDurationMs} ms, $${r.costUsd.toFixed(2)}, ${r.turns} turns`);
+      if (history && r.output.blocker) throw new NeedsUser(r.output.blocker);
       return { ...r.output.script, sceneId: scene.id };
     } finally {
       await session.close();
@@ -643,9 +651,9 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     ctx,
     { storyboard, assets, style, images, storageStatePath: loginState },
     {
-      repairScript: async (scene, problem, script) => {
+      repairScript: async (scene, problem, script, history) => {
         await log(`  ${scene.id}: asking the Operator to fix the script`);
-        return operate(scene, `The previous script for this scene has a problem:\n${JSON.stringify(script, null, 2)}\n\nProblem: ${problem}\n\nFix the script and rehearse it again.`);
+        return operate(scene, `The previous script for this scene has a problem:\n${JSON.stringify(script, null, 2)}\n\nProblem: ${problem}\n\nFix the script and rehearse it again.`, history);
       },
       reviseMotion,
       review,

@@ -27,8 +27,9 @@ import { assembleVideo, assemblyLayout, renderSceneClips, type AssemblyInput, ty
 import { measure, type SceneTiming } from "../tools/measure/index.js";
 import { checkMotionScene, checkScreenScene } from "../tools/measure/sceneChecks.js";
 import { contactSheet, extractFrames, sampleTimes } from "../tools/review/frames.js";
-import { readJson, type RunContext } from "./produce.js";
-import { needsRerecord } from "./changes.js";
+import { NeedsUser, readJson, type RunContext } from "./produce.js";
+import { changesForCurrentPlan, needsRerecord } from "./changes.js";
+import { addAttempt, attemptContext, historyNote, loadAttempts, rejectedAttempt, type AttemptLog } from "./attempts.js";
 
 // 1: Playwright's recorder (and CDP screencast) capture at CSS-pixel size even
 // with a higher device scale factor; a higher DPR only pads the video.
@@ -47,9 +48,11 @@ export type ReviewRequest = {
 
 export type M3Hooks = {
   // Fix a screen scene's action script given a problem description.
-  repairScript: (scene: Scene, problem: string, script: ActionScript) => Promise<ActionScript>;
+  // `history` describes versions that were already rejected. Both fix hooks
+  // throw NeedsUser when the producer reports that no fix is possible.
+  repairScript: (scene: Scene, problem: string, script: ActionScript, history?: string) => Promise<ActionScript>;
   // Revise one non-screen scene's motion spec given reviewer issues.
-  reviseMotion: (scene: Scene, issues: string[], current: MotionSpec) => Promise<MotionSpec>;
+  reviseMotion: (scene: Scene, issues: string[], current: MotionSpec, history?: string) => Promise<MotionSpec>;
   review: (req: ReviewRequest) => Promise<ReviewResult>;
   // M4: a user review point (pauses interactive runs until approved).
   gate: (point: "review-roughcut" | "review-final") => Promise<void>;
@@ -215,17 +218,39 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
 
   // Back to whoever produced the scene: the Operator re-scripts and re-records a
   // screen scene; the Motion Designer revises any other scene's spec.
+  // Rejected versions of a scene, kept across retries (see attempts.ts).
+  const attemptsFile = (s: Scene) => path.join(sceneDir(s.id), "attempts.json");
+  const attemptsOf = (s: Scene): Promise<AttemptLog> =>
+    loadAttempts(attemptsFile(s), attemptContext(s, changesForCurrentPlan(store.state.changeLog, s.id).map((c) => c.change)));
+  const needsUser = async (s: Scene, message: string): Promise<never> => {
+    store.state.scenes[s.id].status = "needs_user";
+    await store.save();
+    throw new NeedsUser(`scene ${s.id}: ${message}`);
+  };
+
   const sendBack = async (s: Scene, issues: string[]) => {
     const st = store.state.scenes[s.id];
     delete st.approvedClip;
+    delete st.acceptedClip;
+    const history = historyNote(await attemptsOf(s));
+    try {
+      await sendBackTo(s, issues, history);
+    } catch (e) {
+      // The producer says no fix is possible: the user decides.
+      if (e instanceof NeedsUser) await needsUser(s, e.message);
+      throw e;
+    }
+  };
+  const sendBackTo = async (s: Scene, issues: string[], history: string) => {
+    const st = store.state.scenes[s.id];
     if (s.type === "screen") {
-      const fixed = await hooks.repairScript(s, `The rendered scene did not pass review:\n- ${issues.join("\n- ")}`, await scriptOf(s));
+      const fixed = await hooks.repairScript(s, `The rendered scene did not pass review:\n- ${issues.join("\n- ")}`, await scriptOf(s), history);
       await writeJson(path.join(sceneDir(s.id), "action-script.json"), fixed);
       delete st.recording;
       await store.save();
       await recordOne(s);
     } else {
-      const revised = await hooks.reviseMotion(s, issues, await motionOf(s));
+      const revised = await hooks.reviseMotion(s, issues, await motionOf(s), history);
       await writeJson(path.join(sceneDir(s.id), "motion.json"), revised);
       await store.save();
       await log(`  ${s.id}: motion spec revised by the Motion Designer`);
@@ -248,40 +273,55 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
       const input = await inputOf(s);
       const [clip] = await renderSceneClips([input], m.style, "draft", runDir);
       if (st.approvedClip === clip.hash) {
-        await log(`  ${s.id}: clip ${clip.hash.slice(0, 8)} already approved${clip.cached ? " (cache hit)" : ""}`);
+        await log(`  ${s.id}: clip ${clip.hash.slice(0, 8)} already ${st.acceptedClip === clip.hash ? "accepted by the user" : "approved"}${clip.cached ? " (cache hit)" : ""}`);
         return;
       }
       await log(`  ${s.id}: clip ${clip.hash.slice(0, 8)} ${clip.cached ? "from cache" : "rendered"}`);
-      const checks = await checkOne(s, input);
-      await writeJson(path.join(sceneDir(s.id), "checks.json"), checks);
+      let attempts = await attemptsOf(s);
+      const before = rejectedAttempt(attempts, clip.hash);
       let issues: string[] = [];
-      if (!checks.pass) {
-        issues = checks.items.filter((i) => !i.pass).map((i) => `Programmatic check failed: ${i.name} = ${i.value} (required ${i.threshold})`);
-        await log(`  ${s.id}: checks FAILED: ${issues.join("; ")}`);
+      if (before) {
+        // Same version as one that was rejected: the verdict stands, no new review.
+        issues = before.issues;
+        await log(`  ${s.id}: clip ${clip.hash.slice(0, 8)} was already rejected; not reviewed again`);
+        // A fix that only brings back a rejected version is no progress.
+        if (attempt > 1) await needsUser(s, `no version passes the checks, and the last fix only repeated a version that was already rejected. Open issues: ${issues.join("; ")}`);
       } else {
-        const review = await hooks.review({
-          stage: "scene",
-          scene: s,
-          images: await reviewImages(s, clip.clipPath, input),
-          checks,
-          videos: { [`${s.id}-clip`]: clip.clipPath },
-        });
-        await writeJson(path.join(sceneDir(s.id), "review-scene.json"), review);
-        await log(`  ${s.id}: review ${review.pass ? "passed" : "FAILED: " + review.issues.join("; ")}`);
-        if (review.pass) {
-          st.approvedClip = clip.hash;
-          st.status = "produced";
-          st.attempts = attempt;
-          await store.save();
-          return;
+        const checks = await checkOne(s, input);
+        await writeJson(path.join(sceneDir(s.id), "checks.json"), checks);
+        let sheet: string | undefined;
+        if (!checks.pass) {
+          issues = checks.items.filter((i) => !i.pass).map((i) => `Programmatic check failed: ${i.name} = ${i.value} (required ${i.threshold})`);
+          await log(`  ${s.id}: checks FAILED: ${issues.join("; ")}`);
+        } else {
+          const images = await reviewImages(s, clip.clipPath, input);
+          const review = await hooks.review({ stage: "scene", scene: s, images, checks, videos: { [`${s.id}-clip`]: clip.clipPath } });
+          await writeJson(path.join(sceneDir(s.id), "review-scene.json"), review);
+          await log(`  ${s.id}: review ${review.pass ? "passed" : "FAILED: " + review.issues.join("; ")}`);
+          if (review.pass) {
+            st.approvedClip = clip.hash;
+            delete st.acceptedClip;
+            st.status = "produced";
+            st.attempts = attempt;
+            await store.save();
+            return;
+          }
+          issues = review.issues;
+          // Keep the contact sheet of this version for the user.
+          sheet = path.join("scenes", s.id, "attempts", `${clip.hash}.png`);
+          await fs.mkdir(path.dirname(path.join(runDir, sheet)), { recursive: true });
+          await fs.copyFile(images[0].path, path.join(runDir, sheet));
         }
-        issues = review.issues;
+        attempts = addAttempt(attempts, {
+          clipHash: clip.hash,
+          at: new Date().toISOString(),
+          issues,
+          ...(s.type === "screen" ? { script: await scriptOf(s) } : { motion: input.motion }),
+          sheet,
+        });
+        await writeJson(attemptsFile(s), attempts);
       }
-      if (attempt >= MAX_SCENE_ATTEMPTS) {
-        st.status = "needs_user";
-        await store.save();
-        throw new Error(`scene ${s.id}: did not pass the checks after ${MAX_SCENE_ATTEMPTS} attempts: ${issues.join("; ")}`);
-      }
+      if (attempt >= MAX_SCENE_ATTEMPTS) await needsUser(s, `did not pass the checks after ${MAX_SCENE_ATTEMPTS} attempts: ${issues.join("; ")}`);
       await sendBack(s, issues);
     }
   };
@@ -387,7 +427,9 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     for (let round = 1; ; round++) {
       const review = await checkRoughCut(round);
       if (review.pass) return;
-      const flagged = scenes.filter((s) => review.issues.some((i) => i.includes(`[${s.id}]`)));
+      // A version the user accepted themselves is not sent back.
+      const accepted = (s: Scene) => !!store.state.scenes[s.id].acceptedClip && store.state.scenes[s.id].acceptedClip === store.state.scenes[s.id].approvedClip;
+      const flagged = scenes.filter((s) => !accepted(s) && review.issues.some((i) => i.includes(`[${s.id}]`)));
       if (round > ROUGHCUT_ROUNDS || flagged.length === 0) throw new Error(`rough cut review failed: ${review.issues.join("; ")}`);
       for (const s of flagged) {
         await log(`  ${s.id}: sent back after the rough-cut review`);

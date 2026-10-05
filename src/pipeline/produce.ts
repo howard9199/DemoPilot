@@ -28,6 +28,9 @@ export class WaitingForUser extends Error {
   }
 }
 
+// Thrown when a scene cannot be finished without a decision from the user.
+export class NeedsUser extends Error {}
+
 export async function readJson(file: string): Promise<unknown> {
   return JSON.parse(await fs.readFile(file, "utf8"));
 }

@@ -35,6 +35,7 @@ import { guardCommand, runCommand, readSecrets } from "../tools/shell/index.js";
 import { DeploymentSchema, type Preferences } from "../schemas/index.js";
 import { RunStateSchema, StateStore, type RunState } from "../pipeline/state.js";
 import { RUNS_DIR, defaultRunId } from "../pipeline/run.js";
+import type { AttemptLog } from "../pipeline/attempts.js";
 import { assemblyLayout } from "../tools/compose/scenes.js";
 
 export class ApiError extends Error {
@@ -155,12 +156,24 @@ export async function createRun(body: unknown) {
 export async function getRun(id: string) {
   const st = await readState(id);
   const runner = runners.get(id);
-  const scenes = Object.entries(st.scenes).map(([sceneId, s]) => ({
-    sceneId,
-    status: s.status,
-    narrationMs: s.narration?.durationMs ?? null,
-    recordingMs: s.recording?.durationMs ?? null,
-  }));
+  const scenes = [];
+  for (const [sceneId, s] of Object.entries(st.scenes)) {
+    // A scene that needs a decision comes with the versions that were rejected.
+    const log = s.status === "needs_user" ? await readJsonOr<AttemptLog | null>(path.join(runDirOf(id), "scenes", sceneId, "attempts.json"), null) : null;
+    scenes.push({
+      sceneId,
+      status: s.status,
+      narrationMs: s.narration?.durationMs ?? null,
+      recordingMs: s.recording?.durationMs ?? null,
+      attempts: (log?.attempts ?? []).map((a, i, all) => ({
+        clipHash: a.clipHash,
+        issues: a.issues,
+        sheet: a.sheet ? mediaUrl(id, a.sheet) : null,
+        // Only the latest recording of a screen scene is still on disk.
+        canAccept: !!a.motion || i === all.length - 1,
+      })),
+    });
+  }
   const status = runStatus(st, runnerStatus(id));
   return {
     runId: st.runId,
@@ -280,7 +293,7 @@ const exists = (p: string) => fs.stat(p).then(() => true, () => false);
 // "approve": the user approves this review point (with these edits).
 // "reopen": the user changed something on this page without approving; the
 // run comes back to this review point with fresh data.
-async function applyChanges(id: string, point: string, changes: Change[], mode: "approve" | "reopen", preferences?: Preferences) {
+async function applyChanges(id: string, point: string, changes: Change[], mode: "approve" | "reopen" | "keep", preferences?: Preferences) {
   const dir = runDirOf(id);
   const store = await StateStore.open(dir, () => {
     throw new ApiError(404, "run not found");
@@ -288,7 +301,17 @@ async function applyChanges(id: string, point: string, changes: Change[], mode: 
   let storyboard = changes.length ? StoryboardSchema.parse(JSON.parse(await fs.readFile(path.join(dir, "storyboard.json"), "utf8"))) : null;
   const applied = [];
   const deleteFiles: string[] = [];
+  const writeFiles: [string, unknown][] = [];
   for (const change of changes) {
+    if (change.type === "accept") {
+      // The accepted version must be one that was produced; its spec is put back.
+      const log = await readJsonOr<AttemptLog | null>(path.join(dir, "scenes", change.sceneId, "attempts.json"), null);
+      const i = log?.attempts.findIndex((a) => a.clipHash === change.clipHash) ?? -1;
+      if (!log || i < 0) throw new ApiError(400, `scene ${change.sceneId} has no version ${change.clipHash}`);
+      const attempt = log.attempts[i];
+      if (attempt.motion) writeFiles.push([path.join("scenes", change.sceneId, "motion.json"), attempt.motion]);
+      else if (i !== log.attempts.length - 1) throw new ApiError(400, "only the latest recording of a screen scene can be accepted");
+    }
     let r;
     try {
       r = applyChange(store.state, storyboard!, change);
@@ -308,12 +331,13 @@ async function applyChanges(id: string, point: string, changes: Change[], mode: 
   if (mode === "approve") {
     store.state.reviews[point] = { status: "approved", at: new Date().toISOString() };
     if (store.state.waiting === point) delete store.state.waiting;
-  } else {
+  } else if (mode === "reopen") {
     store.state = reopenReview(store.state, point);
   }
   // Nothing is written until every change was valid.
   if (storyboard) await fs.writeFile(path.join(dir, "storyboard.json"), JSON.stringify(storyboard, null, 2));
   for (const f of deleteFiles) await fs.rm(path.join(dir, f), { force: true });
+  for (const [f, data] of writeFiles) await fs.writeFile(path.join(dir, f), JSON.stringify(data, null, 2));
   await store.save();
   return { applied, resetSteps: [...new Set(applied.flatMap((a) => a.resetSteps))] };
 }
@@ -365,8 +389,11 @@ export async function edit(id: string, point: string, body: unknown) {
   const b = ApproveSchema.parse(body ?? {});
   return exclusive(id, async () => {
     const st = await readState(id);
-    assertReached(st, point);
-    const r = await applyChanges(id, point, b.changes, "reopen");
+    // Accepting a version of a stuck scene is a decision about the run, not an
+    // edit on a review page: no review point has to be reached or shown again.
+    const acceptOnly = b.changes.length > 0 && b.changes.every((c) => c.type === "accept");
+    if (!acceptOnly) assertReached(st, point);
+    const r = await applyChanges(id, point, b.changes, acceptOnly ? "keep" : "reopen");
     start(id, st.fixtureDir);
     return { ...r, continues: true };
   });

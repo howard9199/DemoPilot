@@ -35,6 +35,8 @@ const SceneStateSchema = z.object({
     .optional(),
   // M3: last clip that passed both check layers (render cache key).
   approvedClip: z.string().optional(),
+  // Set when the user accepted approvedClip themselves (it did not pass the checks).
+  acceptedClip: z.string().optional(),
   attempts: z.number().int().optional(),
   // M4: requests from user changes, consumed by the next pipeline run.
   motionRequest: z.string().optional(), // for the Motion Designer (this scene only)

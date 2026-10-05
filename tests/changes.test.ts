@@ -239,3 +239,16 @@ describe("user changes shown to the Reviewer", () => {
     expect(changesForCurrentPlan(log).length).toBe(2);
   });
 });
+
+describe("accept a version that did not pass", () => {
+  it("makes it the approved clip and redoes the assembly only", () => {
+    const st = doneState();
+    st.scenes.s01.status = "needs_user";
+    delete st.scenes.s01.approvedClip;
+    const r = applyChange(st, sb, { type: "accept", sceneId: "s01", clipHash: "h1-draft" });
+    expect(r.state.scenes.s01).toMatchObject({ approvedClip: "h1-draft", acceptedClip: "h1-draft", status: "produced" });
+    expect(r.resetSteps[0]).toBe("scenes");
+    expect(r.state.steps.record.status).toBe("done");
+    expect(r.affectedScenes).toEqual(["s01"]);
+  });
+});
