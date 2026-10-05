@@ -35,3 +35,12 @@ th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px
 .over { color: #b42318; font-weight: 600; }
 video { width: 100%; background: #000; border-radius: 8px; }
 pre.log { background: #15202b; color: #d4dde6; padding: 12px; border-radius: 8px; font-size: 12px; max-height: 360px; overflow: auto; white-space: pre-wrap; }
+ul.features { list-style: none; padding: 0; margin: 0; }
+ul.features li { display: flex; flex-wrap: wrap; align-items: center; padding: 4px 0; border-bottom: 1px solid #eef1f4; }
+ul.features li details { margin-left: auto; }
+ul.features li details[open] { flex-basis: 100%; margin-left: 0; }
+ul.features li label { margin: 0; }
+details summary { cursor: pointer; color: #5b6773; font-size: 13px; }
+details p { margin: 4px 0 4px 28px; }
+ul.features li details summary { text-align: right; }
+.row label { white-space: nowrap; }
