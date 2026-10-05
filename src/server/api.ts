@@ -18,7 +18,7 @@ import {
 import { REPO_ROOT } from "../util/env.js";
 import { runOk } from "../util/proc.js";
 import { runAgent } from "../agents/runAgent.js";
-import { runAuto, WaitingForUser } from "../pipeline/auto.js";
+import { runAuto, StopRequested, WaitingForUser } from "../pipeline/auto.js";
 import {
   applyChange,
   canApprove,
@@ -71,6 +71,8 @@ function start(id: string, projectDir: string): void {
     })
     .catch((e) => {
       if (e instanceof WaitingForUser) r.status = "waiting";
+      // Interrupted (an agent process was stopped): the run is stopped, not failed.
+      else if (e instanceof StopRequested) runners.delete(id);
       else {
         r.status = "failed";
         r.error = e instanceof Error ? e.message : String(e);

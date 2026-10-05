@@ -11,6 +11,7 @@ import path from "node:path";
 import { query, type McpServerConfig, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { loadEnv, REPO_ROOT } from "../util/env.js";
+import { StopRequested } from "../pipeline/produce.js";
 
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
@@ -33,6 +34,13 @@ export type RunAgentOptions<T> = {
 export type AgentResult<T> = { output: T; costUsd: number; turns: number; transcriptPath: string };
 
 export class AgentError extends Error {}
+
+// The agent process was ended by a signal (a server restart or Ctrl-C), not by a
+// problem with the task: the step is interrupted, not failed.
+export function isInterruption(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /exited with code (130|137|143)\b|\b(SIGTERM|SIGINT|SIGKILL)\b/.test(msg);
+}
 
 // Secret files are never readable by agents, whatever directory they sit in.
 // Enforced with a PreToolUse hook on the file-reading tools.
@@ -134,10 +142,15 @@ export async function runAgent<T>(opts: RunAgentOptions<T>): Promise<AgentResult
     });
 
     let result: Extract<SDKMessage, { type: "result" }> | null = null;
-    for await (const msg of q) {
-      await fs.appendFile(transcriptPath, JSON.stringify(msg) + "\n");
-      if (msg.type === "system" && msg.subtype === "init") resume = msg.session_id;
-      if (msg.type === "result") result = msg;
+    try {
+      for await (const msg of q) {
+        await fs.appendFile(transcriptPath, JSON.stringify(msg) + "\n");
+        if (msg.type === "system" && msg.subtype === "init") resume = msg.session_id;
+        if (msg.type === "result") result = msg;
+      }
+    } catch (e) {
+      if (isInterruption(e)) throw new StopRequested(`${opts.name} was interrupted (${e instanceof Error ? e.message : e})`);
+      throw e;
     }
     if (!result) throw new AgentError(`${opts.name}: no result message`);
     totalCost += result.total_cost_usd;

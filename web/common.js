@@ -93,7 +93,7 @@ export async function statusBanner(point, onChange) {
         text = `The run stopped with an error: ${run.runner?.error ?? "unknown error"}`;
         cls += " bad";
       } else if (run.status === "stopped") {
-        text = "The run is stopped (for example after a server restart).";
+        text = "The run was interrupted (for example by a server restart). Resume it to continue where it stopped.";
         cls += " bad";
       } else if (mine !== "waiting" && mine !== "updating" && run.status === "running") text += ` DemoPilot is working${step}.`;
       else if (mine !== "waiting" && run.status === "waiting") {

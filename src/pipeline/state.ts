@@ -25,6 +25,8 @@ const StepStateSchema = z.object({
   finishedAt: z.string().optional(),
   error: z.string().optional(),
   attempts: z.number().int().default(0),
+  // Inputs of a failure that the same inputs always reproduce (see DeterministicFailure).
+  failedInputKey: z.string().optional(),
 });
 
 const SceneStateSchema = z.object({

@@ -2,6 +2,7 @@
 // cursor) -> scenes (one cached clip per scene, programmatic checks, Reviewer,
 // fixes by the producing agent) -> subtitles -> draft assembly + rough-cut
 // checks -> final.
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -27,7 +28,7 @@ import { assembleVideo, assemblyLayout, renderSceneClips, type AssemblyInput, ty
 import { measure, type SceneTiming } from "../tools/measure/index.js";
 import { checkMotionScene, checkScreenScene } from "../tools/measure/sceneChecks.js";
 import { contactSheet, extractFrames, sampleTimes } from "../tools/review/frames.js";
-import { NeedsUser, readJson, type RunContext } from "./produce.js";
+import { DeterministicFailure, NeedsUser, readJson, type RunContext } from "./produce.js";
 import { changesForCurrentPlan, needsRerecord } from "./changes.js";
 import { addAttempt, attemptContext, historyNote, loadAttempts, rejectedAttempt, type AttemptLog } from "./attempts.js";
 
@@ -387,6 +388,14 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
   };
   await step("draft", assembleDraft);
 
+  // What the rough-cut measurement depends on: the draft and the scene timings.
+  const measureKey = async () => {
+    const h = crypto.createHash("sha256");
+    h.update(await fs.readFile(draftPath));
+    h.update(JSON.stringify({ timings: await timings(), storyboard: m.storyboard }));
+    return h.digest("hex").slice(0, 32);
+  };
+
   // Both check layers on the rough cut. Returns the Reviewer's verdict.
   const checkRoughCut = async (round: number): Promise<ReviewResult> => {
     const r = await measure({ videoPath: draftPath, storyboard: m.storyboard, subtitlesPath, scenes: await timings(), expectFullResolution: false });
@@ -394,7 +403,10 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     await writeJson(path.join(runDir, "measure.json"), r);
     await writeJson(path.join(runDir, "checks-roughcut.json"), checks);
     for (const i of r.items) if (!i.pass) await log(`  FAIL ${i.name} = ${i.value} (${i.threshold})`);
-    if (!r.pass) throw new Error(`rough cut measurement failed: ${r.items.filter((i) => !i.pass).map((i) => i.name).join(", ")}`);
+    if (!r.pass) {
+      const failed = r.items.filter((i) => !i.pass);
+      throw new DeterministicFailure(`rough cut measurement failed: ${failed.map((i) => `${i.name} = ${i.value} (required ${i.threshold})`).join(", ")}`, await measureKey());
+    }
     const layout = assemblyLayout(await assemblyInputs("draft"));
     const times = layout.map((l) => Math.round(((l.startFrame + l.durationInFrames * 0.6) / 30) * 1000));
     const dir = path.join(runDir, "review-roughcut", `round-${round}`);
@@ -439,7 +451,7 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
       await buildSubs();
       await assembleDraft();
     }
-  });
+  }, { inputKey: measureKey });
 
   await hooks.gate("review-roughcut");
 

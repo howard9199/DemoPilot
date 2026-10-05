@@ -31,6 +31,20 @@ export class WaitingForUser extends Error {
 // Thrown when a scene cannot be finished without a decision from the user.
 export class NeedsUser extends Error {}
 
+// A failure that the same inputs always reproduce (a measurement, not an agent
+// or a recording). The step is not run again until its inputs change.
+export class DeterministicFailure extends Error {
+  constructor(
+    message: string,
+    public readonly inputKey: string,
+  ) {
+    super(message);
+  }
+}
+
+// How a step computes the key of its inputs, to skip retries that would fail the same way.
+export type StepOptions = { inputKey?: () => Promise<string | null> };
+
 export async function readJson(file: string): Promise<unknown> {
   return JSON.parse(await fs.readFile(file, "utf8"));
 }
@@ -41,7 +55,7 @@ export type RunContext = {
   scenesDir: string;
   log: (msg: string) => Promise<void>;
   checkpoint: (label: string) => void;
-  step: (name: StepName, fn: () => Promise<void>) => Promise<void>;
+  step: (name: StepName, fn: () => Promise<void>, opts?: StepOptions) => Promise<void>;
 };
 
 export function makeRunContext(runDir: string, store: StateStore, stopAfter?: string): RunContext {
@@ -54,13 +68,23 @@ export function makeRunContext(runDir: string, store: StateStore, stopAfter?: st
   const checkpoint = (label: string) => {
     if (stopAfter && stopAfter === label) throw new StopRequested(`stopped after ${label}`);
   };
-  const step = async (name: StepName, fn: () => Promise<void>) => {
+  const step = async (name: StepName, fn: () => Promise<void>, opts: StepOptions = {}) => {
     if (store.isDone(name)) {
       await log(`step ${name}: already done, skipping`);
       return;
     }
+    const prev = store.step(name);
+    if (prev.status === "failed" && prev.failedInputKey && opts.inputKey) {
+      const key = await opts.inputKey().catch(() => null);
+      if (key === prev.failedInputKey) {
+        // Same inputs as the failure: running again would fail the same way.
+        await log(`step ${name}: inputs unchanged since it failed; not run again`);
+        throw new Error(`${prev.error ?? "failed"} (nothing changed since this failure, so it was not retried)`);
+      }
+    }
     await log(`step ${name}: start`);
     await store.begin(name);
+    delete store.step(name).failedInputKey;
     try {
       await fn();
     } catch (e) {
@@ -70,6 +94,7 @@ export function makeRunContext(runDir: string, store: StateStore, stopAfter?: st
         await store.save();
         throw e;
       }
+      if (e instanceof DeterministicFailure) store.step(name).failedInputKey = e.inputKey;
       await store.fail(name, e);
       await log(`step ${name}: FAILED: ${e instanceof Error ? e.message : e}`);
       throw e;
