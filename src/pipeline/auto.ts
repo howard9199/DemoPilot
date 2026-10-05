@@ -36,7 +36,7 @@ import { diffSource, restoreSource, snapshotSource, type SourceSnapshot } from "
 import { StateStore } from "./state.js";
 import { exportFinal, makeRunContext, readJson, StopRequested, WaitingForUser, type RunContext } from "./produce.js";
 import { produceVideoM3, type ReviewRequest } from "./produce3.js";
-import { DEFAULT_TARGET_DURATION_S } from "./changes.js";
+import { changesForCurrentPlan, DEFAULT_TARGET_DURATION_S } from "./changes.js";
 import { renderSceneStills, type SceneInput } from "../tools/compose/scenes.js";
 import { defaultRunId, RUNS_DIR, runPreflight } from "./run.js";
 
@@ -379,7 +379,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
 
   // User edits win over the Director's acceptance criteria that quote old content.
   const userChangesNote = (sceneId?: string) => {
-    const changes = store.state.changeLog.filter((c) => !sceneId || c.affectedScenes.includes(sceneId) || !("sceneId" in c.change));
+    const changes = changesForCurrentPlan(store.state.changeLog, sceneId);
     if (!changes.length) return "";
     return `The user changed this ${sceneId ? "scene" : "video"} on purpose:\n${changes.map((c) => `- ${JSON.stringify(c.change)}`).join("\n")}\nWhere an acceptance criterion quotes the old text or content, judge it against the user's change instead.`;
   };

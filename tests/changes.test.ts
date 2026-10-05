@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { applyChange, briefChoicesChanged, canApprove, ChangeError, currentStep, needsRerecord, pointStatus, reopenReview, replanForBrief, resetForAssetChange, runStatus } from "../src/pipeline/changes.js";
+import { applyChange, briefChoicesChanged, changesForCurrentPlan, canApprove, ChangeError, currentStep, needsRerecord, pointStatus, reopenReview, replanForBrief, resetForAssetChange, runStatus } from "../src/pipeline/changes.js";
 import { StateStore, type RunState } from "../src/pipeline/state.js";
-import type { Storyboard } from "../src/schemas/index.js";
+import type { Change, Storyboard } from "../src/schemas/index.js";
 
 const sb: Storyboard = {
   language: "en",
@@ -222,5 +222,20 @@ describe("image uploads (ISSUES.md 7)", () => {
     expect(r.state.reviews["review-roughcut"].status).toBe("pending");
     const reopened = reopenReview(r.state, "review-storyboard");
     expect(reopened.steps["review-storyboard"].status).toBe("pending");
+  });
+});
+
+describe("user changes shown to the Reviewer", () => {
+  it("ignore changes made before the last re-plan", () => {
+    const e = (change: Change, affected: string[]) => ({ point: "p", change, at: "t", affectedScenes: affected, resetSteps: [] });
+    const log = [
+      e({ type: "onScreenText", sceneId: "s03", text: "Compare players" }, ["s03"]),
+      e({ type: "replan", instructions: "new choices" }, ["s01", "s02", "s03"]),
+      e({ type: "narration", sceneId: "s02", text: "New." }, ["s02"]),
+      e({ type: "style", instructions: "lighter" }, ["s01", "s02", "s03"]),
+    ];
+    expect(changesForCurrentPlan(log, "s03").map((c) => c.change.type)).toEqual(["style"]);
+    expect(changesForCurrentPlan(log, "s02").map((c) => c.change.type)).toEqual(["narration", "style"]);
+    expect(changesForCurrentPlan(log).length).toBe(2);
   });
 });

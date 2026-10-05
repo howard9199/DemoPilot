@@ -243,3 +243,14 @@ export function currentStep(state: RunState): string | null {
   const order = state.stepOrder ?? Object.keys(state.steps);
   return order.find((n) => state.steps[n]?.status === "running") ?? null;
 }
+
+// User changes that still apply to the current plan: everything after the last
+// re-plan (a re-plan replaces all scenes, and new scenes may reuse old ids).
+// With a scene id, only changes to that scene and whole-video changes.
+export function changesForCurrentPlan(log: RunState["changeLog"], sceneId?: string): RunState["changeLog"] {
+  let start = 0;
+  log.forEach((c, i) => {
+    if (c.change.type === "replan") start = i + 1;
+  });
+  return log.slice(start).filter((c) => !sceneId || c.affectedScenes.includes(sceneId) || !("sceneId" in c.change));
+}
