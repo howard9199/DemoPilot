@@ -43,3 +43,47 @@ describe("color extraction", () => {
     expect(extractColors(":root{--a:#1D9E6C;--b:#fff;color:rgb(10, 20, 30)} fill=\"#4ade80\"")).toEqual(["#1d9e6c", "#ffffff", "#4ade80", "#0a141e"]);
   });
 });
+
+describe("recording reliability", async () => {
+  const { takeVerdict } = await import("../src/pipeline/produce3.js");
+  const { tuneWaits, startCommands } = await import("../src/pipeline/auto.js");
+  it("retries a failed step once with the same script before calling it a script problem", () => {
+    const first = takeVerdict('step 5 (waitFor "css:video"): Timed out', null);
+    expect(first).toEqual({ failedStep: 5, scriptProblem: false });
+    expect(takeVerdict('step 5 (waitFor "css:video"): Timed out', first.failedStep).scriptProblem).toBe(true);
+    expect(takeVerdict('step 3 (click "Send"): not found', first.failedStep).scriptProblem).toBe(false);
+    expect(takeVerdict("page.goto: net::ERR_CONNECTION_REFUSED", null)).toEqual({ failedStep: null, scriptProblem: false });
+  });
+  it("sets wait timeouts from the slowest rehearsal", () => {
+    const script = {
+      sceneId: "s02",
+      startUrl: "http://127.0.0.1:1/",
+      viewport: { width: 1920, height: 1080 },
+      steps: [
+        { kind: "click" as const, target: "Send" },
+        { kind: "waitFor" as const, target: "Copy reply", timeoutMs: 300000 },
+        { kind: "waitFor" as const, target: "css:video" },
+      ],
+    };
+    const runs = [
+      { steps: [{ index: 1, kind: "click", elapsedMs: 600 }, { index: 2, kind: "waitFor", elapsedMs: 21000 }, { index: 3, kind: "waitFor", elapsedMs: 200 }] },
+      { steps: [{ index: 1, kind: "click", elapsedMs: 600 }, { index: 2, kind: "waitFor", elapsedMs: 34500 }, { index: 3, kind: "waitFor", elapsedMs: 900 }] },
+    ];
+    const t = tuneWaits(script as never, runs);
+    expect(t.script.steps.map((s) => ("timeoutMs" in s ? s.timeoutMs : null))).toEqual([null, 104000, 10000]);
+  });
+  it("derives a start command from a compose stop command", () => {
+    const d = {
+      url: "http://127.0.0.1:18871/", healthy: true, method: "compose", login: { required: false }, logs: [], notes: "",
+      services: [
+        { kind: "compose" as const, name: "gateway", stop: "docker compose -p demopilot-x -f a.yml -f b.yml down" },
+        { kind: "compose" as const, name: "db", stop: "docker compose -p demopilot-x -f a.yml -f b.yml down" },
+        { kind: "process" as const, name: "web", stop: "kill 1", start: "npm run dev -- --port 18872" },
+      ],
+    };
+    expect(startCommands(d)).toEqual([
+      { name: "gateway", command: "docker compose -p demopilot-x -f a.yml -f b.yml up -d --no-build", background: false },
+      { name: "web", command: "npm run dev -- --port 18872", background: true },
+    ]);
+  });
+});

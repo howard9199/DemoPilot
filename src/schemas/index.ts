@@ -213,7 +213,8 @@ export const DeploymentSchema = z.object({
   url: z.string().regex(LOCAL_URL, "must be a localhost / 127.0.0.1 URL"),
   healthy: z.boolean(),
   method: z.string(),
-  services: z.array(z.object({ kind: z.enum(["compose", "process", "external"]), name: z.string(), stop: z.string().optional() })),
+  // `start` brings a stopped service back without rebuilding (used when the app stops mid-run).
+  services: z.array(z.object({ kind: z.enum(["compose", "process", "external"]), name: z.string(), stop: z.string().optional(), start: z.string().optional() })),
   login: z.object({
     required: z.boolean(),
     storageStatePath: z.string().optional(),

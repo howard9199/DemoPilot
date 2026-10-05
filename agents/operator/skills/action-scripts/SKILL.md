@@ -38,3 +38,6 @@ Reliability rules:
 - After submitting anything asynchronous, `waitFor` the element that proves completion (e.g. a "Copy reply" button that only appears when an answer finished), not an element that exists from the start.
 - End with a short `pause` (1500–2500 ms) on the result so the viewer can see it.
 - For AI assistants keep prompts short and specific, and ask for brief answers when a long answer would scroll the result off screen.
+- An AI product answers differently each time. Make the answer predictable: the prompt names the form and length of the answer ("one bar chart, no table", "two sentences"). If your rehearsals of one prompt gave different kinds of results (a chart once, text only the next time), change the prompt until they agree.
+- DemoPilot rehearses your final script twice and sets every `waitFor` timeout to three times the longest wait it saw, so you do not need to guess timeouts. A script that passes only one of the two rehearsals is sent back.
+- When a recording fails at a step, the same script is recorded again first; you are asked to change it only when the same step fails twice. So do not "fix" a script for a one-off slow answer.

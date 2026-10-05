@@ -31,7 +31,7 @@ import { runAgent, toolsUsed } from "../agents/runAgent.js";
 import { browserServer, motionServer, projectServer, rehearseServer, reviewServer, shellServer } from "../mcp/index.js";
 import { BrowserSession } from "../tools/browser/session.js";
 import { rehearseActionScript } from "../tools/rehearse/index.js";
-import { httpCheck, readSecrets } from "../tools/shell/index.js";
+import { httpCheck, readSecrets, runCommand, startBackground } from "../tools/shell/index.js";
 import { diffSource, restoreSource, snapshotSource, type SourceSnapshot } from "../tools/guard/source.js";
 import { StateStore } from "./state.js";
 import { exportFinal, makeRunContext, NeedsUser, readJson, StopRequested, WaitingForUser, type RunContext } from "./produce.js";
@@ -311,9 +311,26 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   }
   // Checked before each recording and rehearsal: a stopped app is not the
   // script's fault, so the scene keeps its attempts and the Operator is not asked.
+  // A stopped app is started again with the deployment's own start commands
+  // (twice at most per run of the pipeline); if that fails the run stops.
+  let restarts = 0;
   const ensureApp = async () => {
-    const h = await waitHealthy(deployment.url, 30000);
-    if (!h.ok) throw new AppUnavailableError(deployment.url);
+    if ((await waitHealthy(deployment.url, 30000)).ok) return;
+    const commands = startCommands(deployment);
+    if (restarts < 2 && commands.length) {
+      restarts++;
+      await log(`  the deployed app at ${deployment.url} stopped answering; starting it again`);
+      const shell = { projectDir, workDir: path.join(runDir, "deploy"), secrets: readSecrets([path.join(projectDir, ".env"), path.join(REPO_ROOT, ".env")]) };
+      for (const c of commands) {
+        const r = c.background ? await startBackground(shell, `restart-${restarts}-${c.name}`, c.command) : await runCommand(shell, c.command, projectDir, 300);
+        const ok = "started" in r ? r.started : r.exitCode === 0;
+        await log(`  ${ok ? "ran" : "FAILED"}: ${c.command}${"blocked" in r && r.blocked ? ` (blocked: ${r.blocked})` : ""}`);
+      }
+      const h = await waitHealthy(deployment.url, 120000);
+      await log(`  health check ${deployment.url}: ${h.ok ? "ok" : "FAILED"}`);
+      if (h.ok) return;
+    }
+    throw new AppUnavailableError(deployment.url);
   };
 
   // The user's choices from the brief review point, and a re-plan request.
@@ -576,9 +593,24 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         for (let attempt = 1; attempt <= 3 && !accepted; attempt++) {
           await ensureApp();
           const script = await operate(scene, extra);
-          // Layer 1: the program re-runs the final script itself; the agent's word is not enough.
+          // Layer 1: the program re-runs the final script itself, twice: the
+          // product's answers vary, and a script that works once may not work again.
           const dir = path.join(scenesDir, scene.id, "rehearsal");
-          const check = await rehearseActionScript(script, dir, loginState);
+          let check = await rehearseActionScript(script, dir, loginState);
+          let unstable = false;
+          if (check.ok) {
+            const again = await rehearseActionScript(script, path.join(scenesDir, scene.id, "rehearsal-2"), loginState);
+            if (!again.ok) {
+              check = again;
+              unstable = true;
+            } else {
+              // Waits get time for the slowest answer seen, three times over.
+              const tuned = tuneWaits(script, [check, again]);
+              if (tuned.changed.length) await log(`  ${scene.id}: wait timeouts set from rehearsals: ${tuned.changed.join(", ")}`);
+              script.steps = tuned.script.steps;
+              check = again.projectedDurationMs > check.projectedDurationMs ? again : check;
+            }
+          }
           const tooLong = check.projectedDurationMs > scene.estimatedDurationS * 1000 * 1.15;
           const checks = {
             stage: "rehearsal" as const,
@@ -595,11 +627,12 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
             extra = [
               "Your previous script did not pass DemoPilot's own rehearsal:",
               JSON.stringify(script, null, 2),
+              unstable ? "It passed one rehearsal but failed the next one: the product's answer varies. Make the script robust to that (a prompt that asks for a definite kind and length of answer, waits for an element every answer has)." : "",
               failed ? `Step ${failed.index} (${failed.kind} ${failed.target ?? ""}) failed: ${failed.error}. Screenshot: ${failed.screenshot}` : "",
               tooLong ? `Projected duration ${check.projectedDurationMs} ms is longer than 1.15 × ${scene.estimatedDurationS} s.` : "",
               "Fix it.",
             ].join("\n");
-            await log(`  ${scene.id}: rehearsal attempt ${attempt} failed${failed ? `: ${failed.error}` : ""}${tooLong ? " (too long)" : ""}`);
+            await log(`  ${scene.id}: rehearsal attempt ${attempt} failed${unstable ? " on the second run" : ""}${failed ? `: ${failed.error}` : ""}${tooLong ? " (too long)" : ""}`);
             continue;
           }
           // Layer 2: the Reviewer checks the screenshots against the acceptance criteria.
@@ -666,10 +699,39 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   return { runDir, finalPath };
 }
 
+// Sets each waitFor's timeout to three times the longest wait seen in the
+// rehearsals (at least 10 s, at most 5 min).
+export function tuneWaits(script: ActionScript, runs: { steps: { index: number; kind: string; elapsedMs: number }[] }[]): { script: ActionScript; changed: string[] } {
+  const changed: string[] = [];
+  const steps = script.steps.map((st, i) => {
+    if (st.kind !== "waitFor") return st;
+    const seen = Math.max(0, ...runs.map((r) => r.steps.find((x) => x.index === i + 1)?.elapsedMs ?? 0));
+    const timeoutMs = Math.min(300000, Math.max(10000, Math.ceil((seen * 3) / 1000) * 1000));
+    if (timeoutMs === st.timeoutMs) return st;
+    changed.push(`step ${i + 1} ${(seen / 1000).toFixed(1)} s seen -> ${timeoutMs / 1000} s`);
+    return { ...st, timeoutMs };
+  });
+  return { script: { ...script, steps }, changed };
+}
+
+// Commands that bring a stopped deployment back: each service's `start`, or for
+// compose services without one, their stop command turned into `up -d --no-build`.
+export function startCommands(d: Deployment): { name: string; command: string; background: boolean }[] {
+  const out: { name: string; command: string; background: boolean }[] = [];
+  for (const s of d.services) {
+    let command = s.start;
+    if (!command && s.kind === "compose" && s.stop && /\bdocker[ -]compose\b.*\s(down|stop)(\s[^|;&]*)?$/.test(s.stop)) {
+      command = s.stop.replace(/\s(down|stop)(\s[^|;&]*)?$/, " up -d --no-build");
+    }
+    if (command && !out.some((o) => o.command === command)) out.push({ name: slug(s.name), command, background: s.kind === "process" });
+  }
+  return out;
+}
+
 // The deployed app stopped answering; raised instead of blaming the scene.
 export class AppUnavailableError extends Error {
   constructor(public readonly url: string) {
-    super(`the deployed app at ${url} stopped answering; resume the run to deploy it again`);
+    super(`the deployed app at ${url} stopped answering and could not be started again; resume the run to deploy it again`);
   }
 }
 

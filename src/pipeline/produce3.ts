@@ -36,6 +36,17 @@ import { addAttempt, attemptContext, historyNote, loadAttempts, rejectedAttempt,
 // with a higher device scale factor; a higher DPR only pads the video.
 export const RECORD_DPR = 1;
 export const MAX_SCENE_ATTEMPTS = 3;
+// A take can fail because the product did not answer as usual this time, so a
+// failed step is first retried with the same script; one more take is allowed for that.
+export const MAX_RECORD_ATTEMPTS = 4;
+
+// Decides what a failed take means. The same step failing twice in a row with
+// the same script is the script's problem; a single failure is retried as is.
+export function takeVerdict(problem: string, previousFailedStep: number | null): { failedStep: number | null; scriptProblem: boolean } {
+  const m = problem.match(/^step (\d+)/);
+  const failedStep = m ? Number(m[1]) : null;
+  return { failedStep, scriptProblem: failedStep !== null && failedStep === previousFailedStep };
+}
 export const ROUGHCUT_ROUNDS = 2;
 
 export type ReviewRequest = {
@@ -109,6 +120,8 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     // Only problems the script can fix go to the Operator; recorder or
     // environment errors are simply retried.
     let scriptProblem = false;
+    // The step that failed in the last take with the current script.
+    let failedStep: number | null = null;
     if (st.operatorRequest) {
       // A user change asked for a different take of this scene.
       const fixed = await hooks.repairScript(s, `The user asked for this change: ${st.operatorRequest}`, await scriptOf(s));
@@ -117,13 +130,15 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
       await store.save();
       await log(`  ${s.id}: action script updated for the user's request`);
     }
-    for (let attempt = 1; attempt <= MAX_SCENE_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= MAX_RECORD_ATTEMPTS; attempt++) {
       // A stopped app stops the run here, without using up this scene's attempts.
       await hooks.ensureApp();
       if (problem && scriptProblem) {
         const fixed = await hooks.repairScript(s, problem, await scriptOf(s));
         await writeJson(path.join(sceneDir(s.id), "action-script.json"), fixed);
         await log(`  ${s.id}: action script repaired by the Operator`);
+        failedStep = null;
+        scriptProblem = false;
       }
       try {
         await log(`  ${s.id}: recording (attempt ${attempt})`);
@@ -152,13 +167,17 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
         // A step that failed because the app went away is not a script problem.
         await hooks.ensureApp();
         // The recorder prefixes failures of individual action steps with "step N".
-        scriptProblem = /^step \d+/.test(problem);
-        await log(`  ${s.id}: recording attempt ${attempt} failed: ${problem}`);
+        // The first failure of a step is taken as the product not answering as
+        // usual (a slow or different reply): the same script is recorded again.
+        const v = takeVerdict(problem, failedStep);
+        failedStep = v.failedStep;
+        scriptProblem = v.scriptProblem;
+        await log(`  ${s.id}: recording attempt ${attempt} failed: ${problem}${v.failedStep !== null && !v.scriptProblem ? " (recording the same script again)" : ""}`);
       }
     }
     st.status = "needs_user";
     await store.save();
-    throw new Error(`scene ${s.id}: recording failed ${MAX_SCENE_ATTEMPTS} times: ${problem}`);
+    throw new Error(`scene ${s.id}: recording failed ${MAX_RECORD_ATTEMPTS} times: ${problem}`);
   };
 
   await step("record", async () => {

@@ -148,6 +148,11 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
       }
     }
 
+    // A tooltip or hover state left behind by the last action would stay on screen
+    // during the final hold: park the (invisible) mouse where nothing reacts to it,
+    // unless the scene ends on a hover on purpose.
+    if (script.steps.filter((x) => x.kind !== "pause" && x.kind !== "waitFor").at(-1)?.kind !== "hover") await parkMouse(page);
+
     // Hold on the final state until the narration (plus tail) is covered.
     actionsEndRaw = await nowRaw();
     const elapsedOut = mapRawToOutput(actionsEndRaw, spans);
@@ -189,6 +194,20 @@ export async function recordScene(input: RecordSceneInput): Promise<RecordSceneR
 }
 
 // Resolves once no DOM mutation happened for quietMs (or after maxMs).
+// Moves the mouse to a point over the page background (no link, button, input or
+// title tooltip), so hover effects end. The drawn cursor does not move.
+export async function parkMouse(page: Page): Promise<void> {
+  const point = await page.evaluate(`(() => {
+    const w = innerWidth, h = innerHeight;
+    const candidates = [[w - 3, h - 3], [3, h - 3], [w - 3, Math.round(h / 2)], [3, Math.round(h / 2)], [Math.round(w / 2), h - 3], [w - 3, 3]];
+    const reacts = (el) => { for (let e = el; e; e = e.parentElement) { if (e.matches("a,button,input,textarea,select,label,[title],[role=button],[role=link],[role=tooltip],[tabindex]")) return true; if (getComputedStyle(e).cursor === "pointer") return true; } return false; };
+    for (const [x, y] of candidates) { const el = document.elementFromPoint(x, y); if (!el || !reacts(el)) return { x, y }; }
+    return { x: w - 3, y: h - 3 };
+  })()`) as { x: number; y: number };
+  await page.mouse.move(point.x, point.y, { steps: 1 });
+  await page.waitForTimeout(250);
+}
+
 export async function waitForDomQuiet(page: Page, quietMs: number, maxMs: number): Promise<void> {
   // Passed as a string: tsx/esbuild helpers (e.g. __name) do not exist in the page.
   await page.evaluate(`new Promise((resolve) => {
