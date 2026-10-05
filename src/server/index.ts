@@ -121,6 +121,20 @@ export function createServer() {
 
 export function serve(port = 4317) {
   const server = createServer();
+  server.on("error", (e: NodeJS.ErrnoException) => {
+    console.error(e.code === "EADDRINUSE" ? `Port ${port} is already in use (is another DemoPilot server running?)` : e);
+    process.exit(1);
+  });
   server.listen(port, "127.0.0.1", () => console.log(`DemoPilot is running at http://127.0.0.1:${port}/`));
+  // Libraries used by the pipeline install their own signal handlers, which
+  // otherwise keep the process alive after Ctrl-C or kill. A running pipeline
+  // stops here; its state is saved per step and it can be resumed from the page.
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => {
+      console.log(`Received ${sig}, stopping.`);
+      server.close();
+      process.exit(0);
+    });
+  }
   return server;
 }
