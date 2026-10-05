@@ -39,6 +39,16 @@ describe("director storyboard rules (M3)", () => {
     const noTransition = [t(1, 4), scene(2), scene(3), scene(4), t(5, 5)];
     expect(DirectorStoryboardSchema.safeParse(board(noTransition)).success).toBe(false);
   });
+  it("keeps headroom for the hold after each scene's narration", () => {
+    // 7 scenes planned to 59 s become about 63 s: rejected.
+    const sc = [t(1, 5), scene(2, { estimatedDurationS: 13, narrationWordLimit: wordLimitFor(13) }), x(3), scene(4, { estimatedDurationS: 13, narrationWordLimit: wordLimitFor(13) }), x(5), scene(6, { estimatedDurationS: 16, narrationWordLimit: wordLimitFor(16) }), t(7, 6)];
+    expect(sc.reduce((a, s) => a + (s.estimatedDurationS as number), 0)).toBe(56);
+    expect(DirectorStoryboardSchema.safeParse(board(sc)).success).toBe(true);
+    sc[6] = t(7, 6);
+    sc[5] = scene(6, { estimatedDurationS: 16, narrationWordLimit: wordLimitFor(16) });
+    sc[1] = scene(2, { estimatedDurationS: 16, narrationWordLimit: wordLimitFor(16) });
+    expect(DirectorStoryboardSchema.safeParse(board(sc)).success).toBe(false); // 59 s planned
+  });
   it("enforces per-type durations, total length and ids", () => {
     const longTitle = good();
     longTitle[0] = t(1, 9);

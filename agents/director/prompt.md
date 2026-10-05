@@ -14,7 +14,7 @@ What to produce (structured output, a storyboard):
   The Motion Designer designs the look of title, transition and image scenes; you decide what they say.
 - Each scene:
   - `id` "s01", "s02", ... and `order` 1, 2, ... in sequence.
-  - `estimatedDurationS`: screen 8–16 s, title 3–6 s, transition 1–2 s, image 4–8 s. Scenes must add up to the target length (±10%), and the total must stay within 30–60 s.
+  - `estimatedDurationS`: screen 8–16 s, title 3–6 s, transition 1–2 s, image 4–8 s. Each scene runs about 0.6 s longer than planned (a short hold after its narration), so plan the scenes to add up to the target length minus 0.6 s per scene; the finished video must stay within 30–60 s. Keep narration within each scene's planned time — a title card's narration that runs longer than the card makes the whole video longer.
   - `narrationWordLimit`: exactly floor(estimatedDurationS × 2.4).
   - `narration`: English, at most `narrationWordLimit` words, spoken over the scene. It must still be true if the app's answer differs in detail from what you saw (AI products answer differently every time — never quote numbers or names from a generated answer).
   - `steps` (screen scenes only): what the viewer sees being done, in plain English, one action per line, using the exact visible names of buttons and fields (e.g. "Type 'Which player ...?' into the 'Message input' box", "Click 'Send message'", "Wait for the reply to finish (the 'Copy reply' button appears)"). Include the exact text to type.

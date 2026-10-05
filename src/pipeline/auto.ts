@@ -71,9 +71,17 @@ export const SCENE_DURATION_S: Record<Scene["type"], [number, number]> = {
   image: [4, 8],
 };
 
+// Every scene runs about this much longer than planned (the hold after its
+// narration, rounding to whole frames), so plans keep that much headroom.
+export const SCENE_OVERHEAD_S = 0.6;
+export const MAX_VIDEO_S = 60;
+
 export const DirectorStoryboardSchema = StoryboardSchema.superRefine((sb, ctx) => {
   const total = sb.scenes.reduce((a, s) => a + s.estimatedDurationS, 0);
-  if (total < 30 || total > 60) ctx.addIssue({ code: "custom", path: ["scenes"], message: `scene durations add up to ${total} s; must be 30–60 s` });
+  const maxPlanned = Math.floor((MAX_VIDEO_S - SCENE_OVERHEAD_S * sb.scenes.length) * 10) / 10;
+  if (total < 30 || total > maxPlanned) {
+    ctx.addIssue({ code: "custom", path: ["scenes"], message: `scene durations add up to ${total} s; must be 30–${maxPlanned} s (each scene adds about ${SCENE_OVERHEAD_S} s after its narration, and the video may not exceed ${MAX_VIDEO_S} s)` });
+  }
   if (sb.scenes.length < 5 || sb.scenes.length > 8) ctx.addIssue({ code: "custom", path: ["scenes"], message: "use 5 to 8 scenes" });
   const count = (t: Scene["type"]) => sb.scenes.filter((s) => s.type === t).length;
   if (count("screen") < 2 || count("screen") > 4) ctx.addIssue({ code: "custom", path: ["scenes"], message: "use 2 to 4 screen scenes" });
@@ -116,9 +124,10 @@ export function motionOutputIssues(out: z.infer<typeof MotionDesignerOutputSchem
 // The storyboard must also match the length the user chose (within 15%).
 export function directorSchemaFor(targetS: number) {
   return DirectorStoryboardSchema.superRefine((sb, ctx) => {
-    const total = sb.scenes.reduce((a, s) => a + s.estimatedDurationS, 0);
+    // Compare what the video will really last (planned + overhead) with the target.
+    const total = sb.scenes.reduce((a, s) => a + s.estimatedDurationS, 0) + SCENE_OVERHEAD_S * sb.scenes.length;
     if (Math.abs(total - targetS) / targetS > 0.15) {
-      ctx.addIssue({ code: "custom", path: ["scenes"], message: `scene durations add up to ${total} s, but the user asked for about ${targetS} s (within 15%)` });
+      ctx.addIssue({ code: "custom", path: ["scenes"], message: `the scenes will last about ${total.toFixed(1)} s (planned durations plus ${SCENE_OVERHEAD_S} s per scene), but the user asked for about ${targetS} s (within 15%)` });
     }
   });
 }
