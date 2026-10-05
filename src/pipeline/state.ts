@@ -42,6 +42,7 @@ const SceneStateSchema = z.object({
   attempts: z.number().int().optional(),
   // M4: requests from user changes, consumed by the next pipeline run.
   motionRequest: z.string().optional(), // for the Motion Designer (this scene only)
+  userText: z.string().optional(), // on-screen text the user typed, written into the spec as is
   operatorRequest: z.string().optional(), // for the Operator (fix the script, re-record)
   prevNarrationMs: z.number().optional(), // narration length before a narration edit
 });

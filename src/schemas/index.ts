@@ -275,6 +275,29 @@ export const MotionSpecSchema = z.discriminatedUnion("template", [
 ]);
 export type MotionSpec = z.infer<typeof MotionSpecSchema>;
 
+// The text a spec puts on screen (title, transition text, caption or super).
+export function specText(m: MotionSpec): string {
+  if (m.template === "title") return m.title ?? "";
+  if (m.template === "transition") return m.text ?? "";
+  if (m.template === "image") return m.caption ?? "";
+  return m.super?.text ?? "";
+}
+
+// The spec with its on-screen text replaced by the user's text, or null when the
+// template cannot take it (too long, or a card that would be left empty).
+export function withSpecText(m: MotionSpec, text: string): MotionSpec | null {
+  const t = text.trim() || undefined;
+  let next: unknown;
+  if (m.template === "title") next = { ...m, title: t };
+  else if (m.template === "transition") next = { ...m, text: t };
+  else if (m.template === "image") next = { ...m, caption: t };
+  else next = { ...m, super: t ? { text: t, fromS: m.super?.fromS ?? 0.5, toS: m.super?.toS ?? 4 } : undefined };
+  const r = MotionSpecSchema.safeParse(JSON.parse(JSON.stringify(next)));
+  if (!r.success) return null;
+  if (r.data.template === "title" && !r.data.title && !r.data.subtitle && !r.data.logo) return null;
+  return r.data;
+}
+
 export const CheckItemSchema = z.object({ name: z.string(), value: z.union([z.number(), z.string()]), threshold: z.string(), pass: z.boolean() });
 export const CheckResultSchema = z.object({
   stage: z.enum(["rehearsal", "scene", "roughcut"]),
@@ -301,10 +324,11 @@ export const REVIEW_POINTS = ["review-brief", "review-storyboard", "review-rehea
 export type ReviewPoint = (typeof REVIEW_POINTS)[number];
 
 export const ChangeSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("narration"), sceneId: z.string(), text: z.string() }),
-  z.object({ type: z.literal("onScreenText"), sceneId: z.string(), text: z.string() }),
-  z.object({ type: z.literal("steps"), sceneId: z.string(), steps: z.array(z.string()).min(1), note: z.string().optional() }),
-  z.object({ type: z.literal("motion"), sceneId: z.string(), instructions: z.string().min(1) }),
+  // `acceptance` (optional) replaces the scene's acceptance criteria when the change makes some of them wrong.
+  z.object({ type: z.literal("narration"), sceneId: z.string(), text: z.string(), acceptance: z.array(z.string().min(1)).optional() }),
+  z.object({ type: z.literal("onScreenText"), sceneId: z.string(), text: z.string(), acceptance: z.array(z.string().min(1)).optional() }),
+  z.object({ type: z.literal("steps"), sceneId: z.string(), steps: z.array(z.string()).min(1), note: z.string().optional(), acceptance: z.array(z.string().min(1)).optional() }),
+  z.object({ type: z.literal("motion"), sceneId: z.string(), instructions: z.string().min(1), acceptance: z.array(z.string().min(1)).optional() }),
   z.object({ type: z.literal("rerecord"), sceneId: z.string(), instructions: z.string().min(1) }),
   z.object({ type: z.literal("style"), instructions: z.string().min(1) }),
   z.object({ type: z.literal("order"), sceneIds: z.array(z.string()).min(1) }),

@@ -56,7 +56,10 @@ describe("redo scope of changes", () => {
     const before = doneState();
     const r = applyChange(before, sb, { type: "onScreenText", sceneId: "s03", text: "Pin what matters" });
     expect(r.storyboard.scenes[2].onScreenText).toBe("Pin what matters");
-    expect(r.state.scenes.s03.motionRequest).toContain("Pin what matters");
+    // The program writes the user's words into the spec; no Motion Designer round.
+    expect(r.state.scenes.s03.userText).toBe("Pin what matters");
+    expect(r.state.scenes.s03.motionRequest).toBeUndefined();
+    expect(r.storyboard.scenes[2].acceptance).toContain('The on-screen text reads exactly "Pin what matters".');
     expect(r.state.scenes.s03.narration).toBeDefined();
     expect(r.state.steps.narration.status).toBe("done");
     expect(r.state.steps.record.status).toBe("done");
@@ -250,5 +253,27 @@ describe("accept a version that did not pass", () => {
     expect(r.resetSteps[0]).toBe("scenes");
     expect(r.state.steps.record.status).toBe("done");
     expect(r.affectedScenes).toEqual(["s01"]);
+  });
+});
+
+describe("acceptance criteria after a user edit", async () => {
+  const { dropStaleAcceptance } = await import("../src/pipeline/changes.js");
+  const { withSpecText, specText } = await import("../src/schemas/index.js");
+  it("drops criteria that quote the replaced text", () => {
+    const acc = [
+      "The text 'BadmintonGPT — Match analysis in plain English' is fully readable",
+      'The super reads "Comparison charts on demand"',
+      "The chart compares two players",
+    ];
+    expect(dropStaleAcceptance(acc, "BadmintonGPT — Match analysis in plain English")).toEqual(acc.slice(1));
+    expect(dropStaleAcceptance(acc, "Comparison charts on demand for coaches")).toEqual([acc[0], acc[2]]);
+    expect(dropStaleAcceptance(acc, undefined)).toEqual(acc);
+  });
+  it("writes the user's text into each template", () => {
+    expect(specText(withSpecText({ template: "transition", text: "Old", durationS: 1.5 }, "Compare players")!)).toBe("Compare players");
+    expect(withSpecText({ template: "screen", super: { text: "Old", fromS: 1, toS: 3 } }, "New super")).toEqual({ template: "screen", super: { text: "New super", fromS: 1, toS: 3 } });
+    expect(withSpecText({ template: "title", title: "Old", durationS: 4 }, "")).toBeNull(); // the card would be empty
+    expect(withSpecText({ template: "title", title: "Old", logo: "logo", durationS: 4 }, "")).toEqual({ template: "title", logo: "logo", durationS: 4 });
+    expect(withSpecText({ template: "transition", durationS: 1.5 }, "x".repeat(60))).toBeNull(); // too long for the template
   });
 });

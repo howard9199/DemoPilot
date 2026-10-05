@@ -14,6 +14,8 @@ import {
   type ActionScript,
   type AssetList,
   type CheckResult,
+  specText,
+  withSpecText,
   type MotionSpec,
   type ReviewResult,
   type Scene,
@@ -210,14 +212,35 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     return input;
   };
 
+  // The latest on-screen text the user typed for this scene, if any.
+  const userTextOf = (s: Scene): string | undefined => {
+    const c = changesForCurrentPlan(store.state.changeLog, s.id)
+      .map((e) => e.change)
+      .filter((x) => x.type === "onScreenText" && x.sceneId === s.id)
+      .at(-1);
+    return c && c.type === "onScreenText" ? c.text.trim() : undefined;
+  };
+
   const checkOne = async (s: Scene, input: SceneInput): Promise<CheckResult> => {
     const narrationMs = store.state.scenes[s.id].narration!.durationMs;
     if (s.type === "screen") {
-      return checkScreenScene({ sceneId: s.id, recordingPath: input.recordingPath!, clickLog: input.clickLog!, narrationMs, sceneMs: input.durationMs });
+      const r = await checkScreenScene({ sceneId: s.id, recordingPath: input.recordingPath!, clickLog: input.clickLog!, narrationMs, sceneMs: input.durationMs });
+      const expected = userTextOf(s);
+      if (expected === undefined) return r;
+      const actual = specText(input.motion);
+      const items = [...r.items, { name: "on_screen_text_is_users", value: JSON.stringify(actual), threshold: `= ${JSON.stringify(expected)}`, pass: actual.trim() === expected }];
+      return { ...r, items, pass: items.every((i) => i.pass) };
     }
     const motion = input.motion;
     const ids = motion.template === "title" && motion.logo ? [motion.logo] : motion.template === "image" ? [motion.image] : [];
-    return checkMotionScene({ sceneId: s.id, narrationMs, sceneMs: input.durationMs, missingAssets: ids.filter((id) => !m.images[id]) });
+    const userText = userTextOf(s);
+    return checkMotionScene({
+      sceneId: s.id,
+      narrationMs,
+      sceneMs: input.durationMs,
+      missingAssets: ids.filter((id) => !m.images[id]),
+      userText: userText === undefined ? undefined : { expected: userText, actual: specText(motion) },
+    });
   };
 
   // Frames the Reviewer looks at for one scene clip: evenly spaced, plus the
@@ -281,6 +304,18 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
   // (at most MAX_SCENE_ATTEMPTS producer rounds).
   const processScene = async (s: Scene) => {
     const st = store.state.scenes[s.id];
+    if (st.userText !== undefined) {
+      // The user's own words go on screen as they are.
+      const patched = withSpecText(await motionOf(s), st.userText);
+      if (patched) {
+        await writeJson(path.join(sceneDir(s.id), "motion.json"), patched);
+        await log(`  ${s.id}: on-screen text set to the user's text`);
+      } else {
+        st.motionRequest = [st.motionRequest, `Use exactly this on-screen text: "${st.userText}" (it does not fit the current spec as is).`].filter(Boolean).join("\n");
+      }
+      delete st.userText;
+      await store.save();
+    }
     if (st.motionRequest) {
       // A user change asked for different on-screen content or motion.
       const revised = await hooks.reviseMotion(s, [`User request: ${st.motionRequest}`], await motionOf(s));

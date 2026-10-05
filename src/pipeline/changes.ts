@@ -33,6 +33,21 @@ function resetFrom(state: RunState, step: (typeof AUTO_STEP_NAMES)[number]): str
   return reset;
 }
 
+const norm = (t: string) => t.toLowerCase().replace(/\s+/g, " ").trim();
+
+// Acceptance criteria that quote text the user just replaced no longer apply:
+// a criterion goes when it contains the old text or quotes a part of it.
+export function dropStaleAcceptance(acceptance: string[], oldText: string | undefined): string[] {
+  if (!oldText?.trim()) return acceptance;
+  const old = norm(oldText);
+  return acceptance.filter((a) => {
+    const quoted = [...a.matchAll(/["“'‘]([^"”]{6,}?)["”'’](?=[\s.,;:)]|$)/g)].map((m) => norm(m[1]));
+    return !(norm(a).includes(old) || quoted.some((q) => old.includes(q)));
+  });
+}
+
+const atLeastOne = (acceptance: string[]) => (acceptance.length ? acceptance : ["The scene shows what its narration says."]);
+
 export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change: Change): ApplyResult {
   const state = clone(stateIn);
   const storyboard = clone(storyboardIn);
@@ -51,6 +66,7 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       const s = sceneOf(change.sceneId);
       const words = countWords(change.text);
       if (words > s.narrationWordLimit) throw new ChangeError(`scene ${s.id}: narration has ${words} words, the limit is ${s.narrationWordLimit}`);
+      s.acceptance = change.acceptance ?? atLeastOne(dropStaleAcceptance(s.acceptance, s.narration));
       s.narration = change.text;
       const st = sceneState(s.id);
       if (st.narration) st.prevNarrationMs = st.narration.durationMs;
@@ -62,9 +78,14 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
     }
     case "onScreenText": {
       const s = sceneOf(change.sceneId);
-      s.onScreenText = change.text;
+      const text = change.text.trim();
+      s.acceptance =
+        change.acceptance ??
+        atLeastOne([...dropStaleAcceptance(s.acceptance, s.onScreenText), ...(text ? [`The on-screen text reads exactly "${text}".`] : [])]);
+      s.onScreenText = text;
       const st = sceneState(s.id);
-      st.motionRequest = [st.motionRequest, `Use exactly this on-screen text: "${change.text}".`].filter(Boolean).join("\n");
+      // Written into the spec by the program; the Motion Designer is asked only if it does not fit.
+      st.userText = text;
       affected = [s.id];
       resetSteps = resetFrom(state, "scenes");
       break;
@@ -73,6 +94,7 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       const s = sceneOf(change.sceneId);
       const st = sceneState(s.id);
       st.motionRequest = [st.motionRequest, change.instructions].filter(Boolean).join("\n");
+      if (change.acceptance) s.acceptance = atLeastOne(change.acceptance);
       affected = [s.id];
       resetSteps = resetFrom(state, "scenes");
       break;
@@ -88,6 +110,7 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       const s = sceneOf(change.sceneId);
       if (s.type !== "screen") throw new ChangeError(`scene ${s.id} is not a screen recording`);
       s.steps = change.steps;
+      if (change.acceptance) s.acceptance = atLeastOne(change.acceptance);
       const st = sceneState(s.id);
       st.status = "approved"; // must be rehearsed again
       if (change.note) st.operatorRequest = change.note;
