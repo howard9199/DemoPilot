@@ -36,13 +36,15 @@ function resetFrom(state: RunState, step: (typeof AUTO_STEP_NAMES)[number]): str
 const norm = (t: string) => t.toLowerCase().replace(/\s+/g, " ").trim();
 
 // Acceptance criteria that quote text the user just replaced no longer apply:
-// a criterion goes when it contains the old text or quotes a part of it.
+// a criterion goes when it contains the old text or quotes most of it.
 export function dropStaleAcceptance(acceptance: string[], oldText: string | undefined): string[] {
   if (!oldText?.trim()) return acceptance;
   const old = norm(oldText);
   return acceptance.filter((a) => {
     const quoted = [...a.matchAll(/["“'‘]([^"”]{6,}?)["”'’](?=[\s.,;:)]|$)/g)].map((m) => norm(m[1]));
-    return !(norm(a).includes(old) || quoted.some((q) => old.includes(q)));
+    // A quoted fragment counts only when it is most of the old text, not a
+    // name that also appears in it (such as the product name).
+    return !(norm(a).includes(old) || quoted.some((q) => old.includes(q) && q.length >= 0.6 * old.length));
   });
 }
 

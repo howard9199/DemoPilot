@@ -288,6 +288,9 @@ describe("criteria quoting replaced on-screen text", async () => {
       "The text 'BadmintonGPT — Match analysis in plain English' is fully readable",
     ];
     expect(withoutReplacedTexts(list, ["BadmintonGPT — Match analysis", ""], "")).toEqual([list[0]]);
+    // Quoting only the product name, which is part of the old text, is not stale.
+    const logo = "The logo is the horizontal lockup: the icon on the left and the 'BadmintonGPT' wordmark on the right";
+    expect(withoutReplacedTexts([logo], ["BadmintonGPT — Match analysis"], "")).toEqual([logo]);
   });
   it("keep a criterion about the current text", () => {
     expect(withoutReplacedTexts(['The on-screen text reads exactly "Compare players fast".'], ["Compare players"], "Compare players fast")).toHaveLength(1);
