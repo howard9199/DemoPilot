@@ -234,6 +234,29 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 | 模型設定 | `claude-opus-5-5`，effort `medium`，每次 2 美元上限 | 判斷單純 |
 | 需要 agent 的修改 | 由 pipeline 在下次執行時處理：畫面文字與動畫意見交給 Motion Designer 只改該 scene、錄影意見交給 Operator、風格意見重跑 style 步驟、重新規劃交給 Director | 修改的套用不需要等 agent，網頁可以立即回應 |
 
+## 可靠度與 OpenAI（docs/RELIABILITY-AND-OPENAI.md）
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 同樣輸入不重試 | 只用在 rough cut 量測：失敗時記下 draft 與 scene 時間的 hash，輸入沒變就不重跑並沿用原錯誤 | 量測是確定性的；agent 與錄影不是，仍照常重試 |
+| 中斷不算失敗 | agent 子程序以訊號結束（code 130/137/143、SIGTERM 等）時，step 回到 pending，run 顯示為「已中斷」 | server 重啟不是任務本身的問題 |
+| 錄影失敗的判定 | 第一次在某一步失敗時用同一份腳本重錄；同一步連續兩次失敗才交給 Operator。錄影嘗試上限由 3 次改為 4 次 | 產品某一次沒正常回應時，腳本本身沒有錯 |
+| 演練兩次 | Operator 的最終腳本由程式連續演練 2 次，兩次都要成功；`waitFor` 逾時設為兩次中最長等待的 3 倍，介於 10 秒到 5 分鐘 | 文件 1.4 第 2 點；下限避免很快出現的元素被設成過短的逾時 |
+| 自動重啟 app | 每次執行 pipeline 最多重啟 2 次，用服務的 `start` 指令；compose 服務沒有 `start` 時，把停止指令的 `down`/`stop` 換成 `up -d --no-build` | `deployment.json` 原本只記停止指令 |
+| 殘留 tooltip | 最後一個動作不是 hover 時，錄影器在最後停留前把（看不見的）滑鼠移到不會觸發 hover 的位置 | 文件寫「每個 hover 步驟之後」，但那會讓刻意展示的 hover 效果消失，所以只在最後停留前做 |
+| Reviewer 分級 | 每個問題要標出違反的驗收條件（A1…）或 checklist 項目（C1…C15）與 blocker/minor；只有引用有效規則的 blocker 會退回，其餘列為 minor 顯示在 rough cut 頁 | 文件 1.6 第 2、3 點；checklist v2 標出哪些項目可以是 blocker |
+| 審查快取 | key 包含影格與影片的內容 hash、驗收條件、程式檢查結果、使用者修改、Reviewer 的 prompt 與 skill；存在 run 的 `review-cache/` | Reviewer 的 prompt 或 checklist 一改，舊結果自動失效 |
+| logo 對比 | logo 在背景（漸層取兩端）或底板上，對比低於 2:1 的面積超過 20% 就退回 Motion Designer。用 Chromium 畫出 logo 後統計像素 | 以 BadmintonGPT 的 logo 校準：stacked 版在 `#102019` 上是 57%，深色背景用的 horizontal-dark 是 0% |
+| title 範本 | `title` 改為選填；新增 `logoPlate`（none/light/dark）；只有 logo 的卡片 logo 放大、不畫底線 | 文件 1.2 第 2 點 |
+| 使用者的畫面文字 | 由程式直接寫進 spec，放不下（超過範本長度上限）才交給 Motion Designer；程式檢查 spec 的文字必須與使用者的一致 | 文件 1.4 第 4 點 |
+| 驗收條件更新 | 使用者改旁白或畫面文字時，移除引用舊文字（整句或引號內 6 字以上的片段）的條件；畫面文字另外加一條「畫面文字完全是 …」。Orchestrator 可以在變更中給新的完整條件 | 文件 1.2 第 7 點 |
+| 空白畫面 | 錄影抽樣 10 fps、縮成 64×36，單一顏色佔 97% 以上的影格連續超過 0.4 秒就不通過 | 以 35 支既有錄影校準：只有 M1 修正載入畫面前的錄影超過 0.4 秒 |
+| 總長度 | 旁白合成後先算最短可能長度，超過 60 秒就停下；算圖前依序縮短卡片（title 2.5 秒、transition 0.8 秒、image 3 秒，且不短於旁白加 0.5 秒）與錄影結尾（最後一個動作後至少 1.5 秒） | 文件 1.3 第 1、2 點 |
+| 模型設定 | `DEMOPILOT_MODEL` 設定全部，`DEMOPILOT_MODEL_<AGENT>`（例如 `DEMOPILOT_MODEL_REVIEWER=openai:gpt-6-luna`）設定單一 agent；每次執行的模型寫進 run.log 與 `state.json` 的 `models` | 文件 2.3 第 3 點 |
+| OpenAI 的工具 | 自製 `Read`/`Glob`/`Grep`，只能讀 agent 的工作目錄與額外目錄，拒絕機密檔案；圖片以圖片形式回傳給模型 | 文件 2.2；沒有 hook 可用 |
+| OpenAI 的 skill | 接在 system prompt 之後 | 文件 2.2 建議的最簡單做法 |
+| OpenAI 的費用 | 以 token 數乘 `src/agents/pricing.ts` 的單價計算，並在每次工具呼叫時檢查預算；不在表上的模型費用記為 0 | SDK 不回報金額 |
+
 ## 待使用者確認
 
 1. **影片片段檢索沒有放進 demo。** 這是 BadmintonGPT 最有畫面的功能，但在本機實例上回應約 60 秒且多次回傳無法播放的影片。若希望 demo 包含它，需要先確認遠端的 video retrieval 服務是否穩定。
@@ -248,3 +271,7 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 10. **網站沒有登入，只綁 127.0.0.1。** 若要讓其他裝置連線，需要另外加上驗證。
 11. **審核點之後的修改一律退回之後所有的審核點。** 若希望小修改（例如只改一個過場的文字）在最終影片審核點直接重新輸出，可以改成只退回最終影片。
 12. **Deployer 的 shell 指令篩選是黑名單。** 專案資料夾靠事後比對與還原保護，資料夾以外的檔案沒有保護（`docs/ISSUES.md` 第 8 項）。若要更嚴格，可讓 Deployer 的 shell 在容器或 `bwrap` 中執行並唯讀掛載專案資料夾；這會讓部署更容易失敗，所以先維持設計文件的取捨。
+13. **預設模型維持 Claude。** Reviewer 重放（41 個案例）的結果：gpt-6-luna 沒有放過任何已知不通過的案例，費用約是 Opus 的 1/50，但把 30 個原本通過的案例中的 8 個判成不通過（Opus 是 1 個）。每多一次退回就多一輪製作，所以沒有改預設。要不要用 Luna 當 Reviewer，或改試 `gpt-6-sol`，待使用者決定（見 `docs/RELIABILITY-AND-OPENAI.md` 2.8）。
+14. **gpt-6-luna 的單價（每百萬 token 輸入 0.10、輸出 0.50 美元）來自網路搜尋，未在 OpenAI 官方頁面確認。** 預算與費用報告依這個單價計算。
+15. **Reviewer 的 blocker/minor 分級表**（`agents/reviewer/skills/review-checklist/SKILL.md`）是實作者的判斷，例如鏡頭沒有完全拉回、游標、節奏都列為 minor。若希望某些項目更嚴格，改這份 checklist 即可。
+16. **影片超長時程式會自動縮短卡片與錄影結尾**，不會先問使用者。若希望這種調整也要經過確認，需要另外在審核頁加上提示。

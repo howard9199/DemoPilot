@@ -105,7 +105,7 @@ git writes, public tunnels and docker operations outside `demopilot-*`
 projects/containers, and every agent step is bracketed by a source snapshot of
 the project folder (any change stops the run and is restored).
 
-The model defaults to `claude-opus-5-5` (override with `DEMOPILOT_MODEL`).
+The model defaults to `claude-opus-5-5`. `DEMOPILOT_MODEL` changes it for every agent and `DEMOPILOT_MODEL_<AGENT>` for one agent (for example `DEMOPILOT_MODEL_REVIEWER=openai:gpt-6-luna`; OpenAI agents need `OPENAI_API_KEY` in `.env`). Each run logs the models it used. `pnpm tsx scripts/replay-reviewer.ts --model <model> [run-id ...]` replays past Reviewer decisions with another model (see `docs/RELIABILITY-AND-OPENAI.md`).
 
 ## Website (M4)
 
