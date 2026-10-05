@@ -20,6 +20,7 @@ export const CAMERA = {
   skipBelowScale: 1.1, // regions too big to zoom into meaningfully
   padding: 80, // around the focus region
   groupGapMs: 1500, // ungrouped actions closer than this belong together
+  endHoldMs: 500, // the full frame shows at least this long before the scene ends
 };
 
 export type Group = { events: ClickEvent[]; startMs: number; endMs: number; region: Rect };
@@ -75,7 +76,9 @@ export function visibleRect(k: { scale: number; cx: number; cy: number }, view: 
 export function cameraKeyframes(events: ClickEvent[], durationMs: number, view: Size, speedSegments: SpeedSegment[] = []): Keyframe[] {
   const full = (tMs: number): Keyframe => ({ tMs, scale: 1, cx: view.w / 2, cy: view.h / 2 });
   const kfs: Keyframe[] = [full(0)];
-  const groups = groupEvents(events).filter((g) => scaleFor(g.region, view) >= CAMERA.skipBelowScale);
+  // Too close to the end to zoom in, linger and get back to the full frame in time.
+  const latestStart = durationMs - CAMERA.endHoldMs - CAMERA.moveMs - 300;
+  const groups = groupEvents(events).filter((g) => scaleFor(g.region, view) >= CAMERA.skipBelowScale && g.startMs <= latestStart);
   const last = () => kfs[kfs.length - 1];
   const push = (k: Keyframe) => {
     const t = Math.max(k.tMs, last().tMs);
@@ -98,8 +101,8 @@ export function cameraKeyframes(events: ClickEvent[], durationMs: number, view: 
     let outStart = g.endMs + CAMERA.lingerMs;
     const nextSeg = speedSegments.find((s) => s.endMs > g.endMs);
     if (nextSeg) outStart = Math.min(outStart, nextSeg.startMs - CAMERA.moveMs);
-    // Always be back at the full frame before the scene ends.
-    outStart = Math.min(outStart, durationMs - CAMERA.moveMs - 100);
+    // Always be back at the full frame a moment before the scene ends.
+    outStart = Math.min(outStart, durationMs - CAMERA.moveMs - CAMERA.endHoldMs);
     outStart = Math.max(outStart, inEnd);
     const next = groups[i + 1];
     const nextInStart = next ? Math.max(CAMERA.establishMs, next.startMs - CAMERA.leadMs) : Infinity;
@@ -113,7 +116,7 @@ export function cameraKeyframes(events: ClickEvent[], durationMs: number, view: 
     push({ tMs: outStart, ...target });
     push(full(Math.max(outEnd, outStart + 1)));
   });
-  if (last().scale !== 1) push(full(Math.max(last().tMs + 1, durationMs - 100)));
+  if (last().scale !== 1) push(full(Math.max(last().tMs + 1, durationMs - CAMERA.endHoldMs)));
   return kfs;
 }
 

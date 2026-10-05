@@ -84,11 +84,15 @@ describe("camera keyframes", () => {
     const between = cameraAt(k2, 2900).scale;
     expect(between).toBeGreaterThan(1.2);
   });
-  it("zooms back out before the scene ends even when the last action is late", () => {
-    const k3 = cameraKeyframes([ev(6800, 1500, 300, { group: "late" })], 7600, view);
-    expect(cameraAt(k3, 6800).scale).toBeGreaterThan(1.2);
-    expect(cameraAt(k3, 7600).scale).toBeCloseTo(1, 5);
-    expect(k3[k3.length - 1].tMs).toBeLessThanOrEqual(7600);
+  it("is back at the full frame at least 0.5 s before the scene ends", () => {
+    const k3 = cameraKeyframes([ev(5600, 1500, 300, { group: "late" })], 7600, view);
+    expect(cameraAt(k3, 5600).scale).toBeGreaterThan(1.2);
+    expect(cameraAt(k3, 7600 - CAMERA.endHoldMs).scale).toBeCloseTo(1, 5);
+  });
+  it("does not zoom in for an action right before the end", () => {
+    const k4 = cameraKeyframes([ev(2500, 900, 500, { group: "a" }), ev(7200, 1500, 300, { group: "late" })], 7600, view);
+    expect(cameraAt(k4, 2500).scale).toBeGreaterThan(1.2);
+    expect(cameraAt(k4, 7200).scale).toBeCloseTo(1, 5);
   });
   it("does not zoom without events", () => {
     expect(cameraKeyframes([], 5000, view).every((k) => k.scale === 1)).toBe(true);
