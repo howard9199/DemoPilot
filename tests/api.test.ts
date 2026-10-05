@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, CreateRunSchema, FeedbackSchema, UploadSchema, getReview, mediaPath, OrchestratorOutputSchema } from "../src/server/api.js";
+import { ApiError, ApproveSchema, CreateRunSchema, FeedbackSchema, UploadSchema, getReview, mediaPath, OrchestratorOutputSchema } from "../src/server/api.js";
 
 describe("API input validation", () => {
   it("needs exactly one project source", () => {
@@ -18,6 +18,11 @@ describe("API input validation", () => {
     expect(UploadSchema.safeParse({ name: "logo.svg", dataBase64: "AA==" }).success).toBe(true);
     expect(UploadSchema.safeParse({ name: "../evil.png", dataBase64: "AA==" }).success).toBe(false);
     expect(UploadSchema.safeParse({ name: "script.js", dataBase64: "AA==" }).success).toBe(false);
+  });
+  it("accepts features the user adds in their own words", () => {
+    expect(ApproveSchema.safeParse({ preferences: { featureIds: ["a"], customFeatures: ["Dark mode toggle"] } }).success).toBe(true);
+    expect(ApproveSchema.safeParse({ preferences: { customFeatures: [""] } }).success).toBe(false);
+    expect(ApproveSchema.safeParse({ preferences: { customFeatures: Array(11).fill("x") } }).success).toBe(false);
   });
   it("validates Orchestrator output changes", () => {
     expect(OrchestratorOutputSchema.safeParse({ summary: "ok", changes: [{ type: "onScreenText", sceneId: "s05", text: "Web search" }] }).success).toBe(true);

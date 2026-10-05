@@ -9,6 +9,25 @@ const load = async () => {
   if (!r.brief) return app.replaceChildren(h("p", { class: "note" }, "The Analyst has not finished yet."));
   const chosen = new Set(r.preferences.featureIds ?? r.brief.features.filter((f) => f.demoValue === "high").map((f) => f.id));
   const boxes = r.brief.features.map((f) => h("input", { type: "checkbox", value: f.id, checked: chosen.has(f.id), class: "feature" }));
+  // Features the user adds in their own words.
+  const custom = [...(r.preferences.customFeatures ?? [])];
+  const customList = h("ul", { class: "features" });
+  const drawCustom = () =>
+    customList.replaceChildren(
+      ...custom.map((c, i) =>
+        h("li", {}, h("label", { class: "row" }, h("input", { type: "checkbox", checked: true, disabled: true }), h("span", {}, c), h("span", { class: "pill" }, "yours")),
+          h("button", { class: "link", onclick: () => { custom.splice(i, 1); drawCustom(); } }, "Remove")),
+      ),
+    );
+  drawCustom();
+  const newFeature = h("input", { id: "custom-feature", placeholder: "Add a feature to show, in your own words" });
+  const addFeature = () => {
+    const v = newFeature.value.trim();
+    if (v && !custom.includes(v) && custom.length < 10) custom.push(v);
+    newFeature.value = "";
+    drawCustom();
+  };
+  newFeature.addEventListener("keydown", (e) => { if (e.key === "Enter") addFeature(); });
   const audience = h("input", { id: "audience", value: r.preferences.audience ?? "", placeholder: "e.g. badminton coaches" });
   const duration = h("input", { id: "duration", type: "number", min: 30, max: 60, value: r.preferences.targetDurationS ?? 45 });
   const notes = h("textarea", { id: "notes", rows: 2, placeholder: "Anything the Director should know (any language)" }, r.preferences.notes ?? "");
@@ -25,7 +44,9 @@ const load = async () => {
         return h("li", {},
           h("label", { class: "row" }, boxes[i], h("span", {}, f.title), h("span", { class: `pill ${f.demoValue}` }, f.demoValue)),
           h("details", {}, h("summary", {}, "Details"), h("p", { class: "note" }, f.description), h("p", { class: "note" }, f.reason)));
-      }))),
+      })),
+      customList,
+      h("div", { class: "row" }, newFeature, h("button", { onclick: addFeature }, "Add"))),
     h("section", { class: "card" }, h("h2", {}, "Video"),
       h("div", { class: "row" }, h("label", {}, "Audience"), audience, h("label", {}, "Length (s)"), duration),
       h("details", {}, h("summary", {}, "Notes for the Director"), notes)),
@@ -33,6 +54,7 @@ const load = async () => {
     approveButton(POINT, () => ({
       preferences: {
         featureIds: boxes.filter((b) => b.checked).map((b) => b.value),
+        customFeatures: custom,
         audience: audience.value || undefined,
         targetDurationS: Number(duration.value),
         notes: notes.value || undefined,

@@ -199,6 +199,7 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 | 執行方式 | pipeline 在伺服器的程序內執行，每個 run 同時只有一個；執行中拒絕修改（HTTP 409） | 避免同時寫入 `state.json` |
 | 審核點 | 五個審核點是 pipeline 的步驟（`review-brief`、`review-storyboard`、`review-rehearsal`、`review-roughcut`、`review-final`）；網站建立的 run 在審核點暫停，CLI 的 `demopilot auto` 自動通過 | 一套流程兩種用法，M3 的行為不變 |
 | 審核點 2 的設定 | 功能勾選、目標觀眾、長度、備註存在 `state.json` 的 `preferences`，交給 Director | 依設計文件第 7 章 |
+| 自訂功能 | 使用者可以在 Review 1 用自己的話新增要展示的功能（最多 10 個，存在 `preferences.customFeatures`）。Director 必須在執行中的產品找到它們；找不到或無法展示時不放進影片，而不是自行編造 | 使用者試用後的回饋：Analyst 列出的功能不一定涵蓋使用者想展示的 |
 | repo URL | 以 `git clone --depth 1` 複製到 `.demopilot/imports/` | 依設計文件 §2；只接受 `https://` 或 `git@` 開頭的網址 |
 | 上傳圖片 | 存在 run 目錄的 `uploads/`，素材清單的 `source` 為 `user`；替換既有素材時改寫該素材的路徑 | 不寫入專案資料夾 |
 

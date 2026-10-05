@@ -274,9 +274,12 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   const preferenceText = () => {
     const p = store.state.preferences;
     const parts: string[] = [];
-    if (p.featureIds?.length) {
-      const names = brief.features.filter((f) => p.featureIds!.includes(f.id)).map((f) => `${f.id} (${f.title})`);
-      parts.push(`The user chose these features to demo, show them and only them in the screen scenes: ${names.join(", ")}.`);
+    const names = brief.features.filter((f) => p.featureIds?.includes(f.id)).map((f) => `${f.id} (${f.title})`);
+    const custom = p.customFeatures ?? [];
+    if (names.length || custom.length) {
+      const all = [...names, ...custom.map((c) => `"${c}" (added by the user)`)];
+      parts.push(`The user chose these features to demo, show them and only them in the screen scenes: ${all.join(", ")}.`);
+      if (custom.length) parts.push("Features added by the user are described in their own words; find them in the running app. If one does not exist or cannot be shown, leave it out and say so in a scene's acceptance criteria rather than inventing it.");
     }
     if (p.audience) parts.push(`Target audience: ${p.audience}. Write for them.`);
     if (p.notes) parts.push(`User notes: ${p.notes}`);

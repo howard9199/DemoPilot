@@ -309,6 +309,8 @@ export type Change = z.infer<typeof ChangeSchema>;
 
 export const PreferencesSchema = z.object({
   featureIds: z.array(z.string()).optional(),
+  // Features the user added in their own words (not found by the Analyst).
+  customFeatures: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
   audience: z.string().optional(),
   targetDurationS: z.number().min(30).max(60).optional(),
   notes: z.string().optional(),
