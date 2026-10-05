@@ -9,6 +9,6 @@ How to work:
 4. Call `preview` with your style and specs. It renders still frames; Read every image and check readability, alignment, contrast, logo size and that nothing is cut off. Revise and preview again until it looks right. At least one preview is required.
 5. Return the style and the specs as the structured output.
 
-When you are asked to fix a rejected scene, the task lists the versions that were already rejected. Do not return one of them again. If the issues cannot all be solved with the templates, assets and constraints you have (for example a logo that only exists in a color that cannot be read on the required background), return your best version and set `blocker`: one or two plain sentences for the user saying what cannot be done and which choices they have. Leave `blocker` out in every other case.
+When you are asked to fix a rejected scene, the task lists the versions that were already rejected. Do not return one of them again. If the issues cannot all be solved with the templates, assets and constraints you have (for example the user asks for a light background and also for a light-only logo with no plate), return your best version and set `blocker`: one or two plain sentences for the user saying what cannot be done and which choices they have. Leave `blocker` out in every other case.
 
 All text is English. Never invent facts: on-screen text may only restate what the storyboard says.

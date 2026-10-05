@@ -39,6 +39,8 @@ import { exportFinal, makeRunContext, NeedsUser, readJson, StopRequested, Waitin
 import { produceVideoM3, type ReviewRequest } from "./produce3.js";
 import { changesForCurrentPlan, DEFAULT_TARGET_DURATION_S } from "./changes.js";
 import { renderSceneStills, type SceneInput } from "../tools/compose/scenes.js";
+import { imageColors, lowContrastShare, parseHex, type ColorShare } from "../tools/review/contrast.js";
+import { LOGO_PLATE } from "../remotion/types.js";
 import { defaultRunId, RUNS_DIR, runPreflight } from "./run.js";
 
 export { StopRequested, WaitingForUser };
@@ -106,7 +108,16 @@ export const DirectorStoryboardSchema = StoryboardSchema.superRefine((sb, ctx) =
 // Motion Designer output, checked against the storyboard and asset list.
 // `blocker`: on a fix, the agent's message to the user when no fix is possible.
 export const MotionDesignerOutputSchema = z.object({ style: VisualStyleSchema, motions: z.record(z.string(), MotionSpecSchema), blocker: z.string().optional() });
-export function motionOutputIssues(out: z.infer<typeof MotionDesignerOutputSchema>, sb: Storyboard, imageIds: Set<string>): string[] {
+// A logo is unreadable when more than this share of it has a contrast below 2:1
+// against what is behind it (the dark wordmark of a two-color logo on a dark card).
+export const MAX_LOW_CONTRAST_SHARE = 0.2;
+
+export function motionOutputIssues(
+  out: z.infer<typeof MotionDesignerOutputSchema>,
+  sb: Storyboard,
+  imageIds: Set<string>,
+  logoColors: Map<string, ColorShare[]> = new Map(),
+): string[] {
   const issues: string[] = [];
   for (const s of sb.scenes) {
     const m = out.motions[s.id];
@@ -116,6 +127,24 @@ export function motionOutputIssues(out: z.infer<typeof MotionDesignerOutputSchem
     }
     if (m.template !== s.type) issues.push(`scene ${s.id} is a ${s.type} scene but its spec uses the ${m.template} template`);
     if (m.template === "title" && m.logo && !imageIds.has(m.logo)) issues.push(`scene ${s.id}: logo "${m.logo}" is not an asset id`);
+    if (m.template === "title" && !m.title && !m.subtitle && !m.logo) issues.push(`scene ${s.id}: a title card needs a title, a subtitle or a logo`);
+    const colors = m.template === "title" && m.logo ? logoColors.get(m.logo) : undefined;
+    if (m.template === "title" && m.logo && colors) {
+      // What is behind the logo: its plate, or the card background (both ends of a gradient).
+      const plate = m.logoPlate && m.logoPlate !== "none" ? LOGO_PLATE[m.logoPlate] : null;
+      const behind = plate ? [plate] : out.style.background.kind === "gradient" ? [out.style.palette.background, out.style.palette.backgroundAlt] : [out.style.palette.background];
+      for (const b of behind) {
+        const rgb = parseHex(b);
+        const share = rgb ? lowContrastShare(colors, rgb) : 0;
+        if (share > MAX_LOW_CONTRAST_SHARE) {
+          issues.push(
+            `scene ${s.id}: ${Math.round(share * 100)}% of logo "${m.logo}" has too little contrast against ${plate ? `its ${m.logoPlate} plate` : `the background ${b}`} (below 2:1), so it cannot be read. ` +
+              `Use logoPlate ${plate ? `"${m.logoPlate === "light" ? "dark" : "light"}"` : '"light" or "dark"'}, or a version of the logo made for this background.`,
+          );
+          break;
+        }
+      }
+    }
     if (m.template === "image" && !imageIds.has(m.image)) issues.push(`scene ${s.id}: image "${m.image}" is not an asset id`);
   }
   for (const id of Object.keys(out.motions)) if (!sb.scenes.some((s) => s.id === id)) issues.push(`unknown scene id ${id}`);
@@ -492,10 +521,21 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
 
   // ---- Motion Designer ----
   const imageIds = new Set(Object.keys(images));
+  // Colors of every image asset, for the logo contrast check (computed once).
+  let logoColorsP: Promise<Map<string, ColorShare[]>> | null = null;
+  const logoColors = () =>
+    (logoColorsP ??= (async () => {
+      const map = new Map<string, ColorShare[]>();
+      for (const [id, file] of Object.entries(images)) {
+        const c = await imageColors(file).catch(() => null);
+        if (c) map.set(id, c);
+      }
+      return map;
+    })());
   const preview = async (styleIn: unknown, motionsIn: unknown) => {
     const parsed = MotionDesignerOutputSchema.safeParse({ style: styleIn, motions: motionsIn });
     if (!parsed.success) return { ok: false, errors: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) };
-    const issues = motionOutputIssues(parsed.data, storyboard, imageIds);
+    const issues = motionOutputIssues(parsed.data, storyboard, imageIds, await logoColors());
     if (issues.length) return { ok: false, errors: issues };
     const dir = path.join(runDir, "work", "motion-designer", "previews", String(Date.now()));
     const items = ordered
@@ -513,10 +553,15 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   };
 
   const designMotion = async (task: string) => {
+    const colors = await logoColors();
     const r = await runAgent({
       name: "motion-designer",
       task,
-      outputSchema: MotionDesignerOutputSchema,
+      // Problems found by the program go back to the agent as validation errors.
+      // An agent that reports a blocker is not held to the contrast rule (the user decides).
+      outputSchema: MotionDesignerOutputSchema.superRefine((o, c) => {
+        for (const issue of motionOutputIssues(o, storyboard, imageIds, o.blocker ? new Map() : colors)) c.addIssue({ code: "custom", message: issue });
+      }),
       builtinTools: ["Read"],
       mcpServers: { motion: motionServer(preview) },
       cwd: path.join(runDir, "work", "motion-designer"),
@@ -525,7 +570,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
       maxTurns: 60,
       maxBudgetUsd: 6,
     });
-    const issues = motionOutputIssues(r.output, storyboard, imageIds);
+    const issues = motionOutputIssues(r.output, storyboard, imageIds, r.output.blocker ? new Map() : colors);
     if (issues.length) throw new Error(`Motion Designer output is inconsistent: ${issues.join("; ")}`);
     const previews = (await toolsUsed(r.transcriptPath)).filter((t) => t === "mcp__motion__preview").length;
     await log(`  motion designer: ${previews} previews, $${r.costUsd.toFixed(2)}, ${r.turns} turns`);

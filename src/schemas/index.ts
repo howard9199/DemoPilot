@@ -258,9 +258,12 @@ export type VisualStyle = z.infer<typeof VisualStyleSchema>;
 export const MotionSpecSchema = z.discriminatedUnion("template", [
   z.object({
     template: z.literal("title"),
-    title: z.string().min(1).max(60),
+    // Optional: a card can show only the logo.
+    title: z.string().trim().min(1).max(60).optional(),
     subtitle: z.string().max(90).optional(),
     logo: z.string().optional(),
+    // A rounded plate behind the logo, for a logo that is not readable on the background.
+    logoPlate: z.enum(["none", "light", "dark"]).optional(),
     durationS: z.number().min(1).max(10),
   }),
   z.object({ template: z.literal("transition"), text: z.string().max(48).optional(), durationS: z.number().min(0.6).max(4) }),

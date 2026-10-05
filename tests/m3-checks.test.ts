@@ -112,3 +112,14 @@ describe("review verdicts", async () => {
     expect(reviewVerdict({ issues: [{ rule: "C15", severity: "minor", text: "x" }], checked: [] }, 0).pass).toBe(true);
   });
 });
+
+describe("logo contrast", async () => {
+  const { contrastRatio, lowContrastShare, parseHex } = await import("../src/tools/review/contrast.js");
+  it("measures the share of a logo that disappears on a background", () => {
+    expect(contrastRatio([0, 0, 0], [255, 255, 255])).toBeCloseTo(21, 0);
+    // A two-color logo: dark lettering (60%) and a green mark (40%).
+    const logo = [{ rgb: [24, 40, 24] as [number, number, number], share: 0.6 }, { rgb: [56, 200, 104] as [number, number, number], share: 0.4 }];
+    expect(lowContrastShare(logo, parseHex("#102019")!)).toBeCloseTo(0.6);
+    expect(lowContrastShare(logo, parseHex("#ffffff")!)).toBe(0);
+  });
+});

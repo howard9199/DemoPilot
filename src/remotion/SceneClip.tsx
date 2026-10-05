@@ -5,6 +5,7 @@
 import React from "react";
 import { AbsoluteFill, Img, OffthreadVideo, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig, Easing } from "remotion";
 import type { CameraKeyframe, ClipStyle, ImageClipProps, SceneClipProps, ScreenClipProps, TitleClipProps, TransitionClipProps } from "./types.js";
+import { LOGO_PLATE } from "./types.js";
 
 const ease = (p: number) => (p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2);
 
@@ -129,10 +130,23 @@ const Title: React.FC<{ p: TitleClipProps; style: ClipStyle }> = ({ p, style }) 
   const center = style.titleLayout === "center";
   return (
     <AbsoluteFill style={{ background: backgroundCss(style), justifyContent: "center", alignItems: center ? "center" : "flex-start", padding: center ? 0 : "0 160px", opacity: out }}>
-      {p.logoSrc ? <Img src={staticFile(p.logoSrc)} style={{ height: 150, maxWidth: 900, objectFit: "contain", marginBottom: 44, ...enter(style, frame, fps, 0) }} /> : null}
-      <div style={{ fontFamily: style.fonts.heading, fontWeight: 800, fontSize: 96, color: style.palette.text, letterSpacing: -1.5, textAlign: center ? "center" : "left", maxWidth: 1600, lineHeight: 1.08, ...enter(style, frame, fps, 6) }}>
-        {p.title}
-      </div>
+      {p.logoSrc ? (
+        <div
+          style={{
+            marginBottom: p.title || p.subtitle ? 44 : 0,
+            ...(p.logoPlate && p.logoPlate !== "none" ? { background: LOGO_PLATE[p.logoPlate], padding: "40px 64px", borderRadius: 32, boxShadow: "0 18px 50px rgba(0,0,0,0.28)" } : {}),
+            ...enter(style, frame, fps, 0),
+          }}
+        >
+          {/* A card with only the logo shows it larger. */}
+          <Img src={staticFile(p.logoSrc)} style={{ height: p.title || p.subtitle ? 150 : 260, maxWidth: p.title || p.subtitle ? 900 : 1300, objectFit: "contain", display: "block" }} />
+        </div>
+      ) : null}
+      {p.title ? (
+        <div style={{ fontFamily: style.fonts.heading, fontWeight: 800, fontSize: 96, color: style.palette.text, letterSpacing: -1.5, textAlign: center ? "center" : "left", maxWidth: 1600, lineHeight: 1.08, ...enter(style, frame, fps, 6) }}>
+          {p.title}
+        </div>
+      ) : null}
       {p.subtitle ? (
         <div style={{ marginTop: 26, fontFamily: style.fonts.body, fontSize: 44, color: style.palette.mutedText, textAlign: center ? "center" : "left", maxWidth: 1400, ...enter(style, frame, fps, 14) }}>
           {p.subtitle}

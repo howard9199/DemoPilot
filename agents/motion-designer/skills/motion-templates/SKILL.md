@@ -7,7 +7,9 @@ description: The scene templates (title, transition, image, screen super) and ho
 
 One spec per storyboard scene, keyed by scene id; the template must match the scene type.
 
-- **title** — `{ "template": "title", "title": "...", "subtitle": "...", "logo": "<asset id>", "durationS": 3.5 }`
+- **title** — `{ "template": "title", "title": "...", "subtitle": "...", "logo": "<asset id>", "logoPlate": "none", "durationS": 3.5 }`
+  - `title`, `subtitle` and `logo` are each optional, but a card shows at least one. A card with only a logo shows it larger.
+  - `logoPlate` (`"none"`, `"light"` or `"dark"`) draws a rounded white or near-black plate behind the logo. Use it when the logo is not readable on the background — for example a logo with dark lettering on a dark card. DemoPilot measures the logo's contrast against the background (or plate) and rejects a spec where more than 20% of the logo is below 2:1; the error says what to change.
   - Opening card: product name or a short promise as `title` (≤ 40 characters), the value proposition as `subtitle` (≤ 70 characters).
   - If the logo already contains the product name (a "lockup" or wordmark), do not repeat the name as `title`; use the promise instead ("Your badminton match analyst").
   - Closing card: a call to action or the product name with its URL-free tagline.

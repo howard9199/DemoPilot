@@ -41,7 +41,10 @@ export type ScreenClipProps = {
   speedSegments: { startMs: number; endMs: number; speed: number }[];
   superText?: { text: string; fromS: number; toS: number };
 };
-export type TitleClipProps = { kind: "title"; title: string; subtitle?: string; logoSrc?: string };
+// Colors of the plate a title card can draw behind its logo.
+export const LOGO_PLATE = { light: "#ffffff", dark: "#0e1512" } as const;
+
+export type TitleClipProps = { kind: "title"; title?: string; subtitle?: string; logoSrc?: string; logoPlate?: "none" | "light" | "dark" };
 export type TransitionClipProps = { kind: "transition"; text?: string };
 export type ImageClipProps = { kind: "image"; imageSrc: string; caption?: string };
 
