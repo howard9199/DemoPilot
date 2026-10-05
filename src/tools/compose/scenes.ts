@@ -83,7 +83,7 @@ export async function sceneClipSpec(input: SceneInput, style: VisualStyle, publi
       fileHashes.push(pub.hash);
       logoSrc = pub.rel;
     }
-    scene = { kind: "title", title: m.title, subtitle: m.subtitle, logoSrc };
+    scene = { kind: "title", title: m.title?.trim() || undefined, subtitle: m.subtitle?.trim() || undefined, logoSrc };
     if (m.logoPlate && m.logoPlate !== "none") scene.logoPlate = m.logoPlate;
   } else if (m.template === "transition") {
     scene = { kind: "transition", text: m.text };

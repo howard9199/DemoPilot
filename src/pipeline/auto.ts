@@ -127,7 +127,7 @@ export function motionOutputIssues(
     }
     if (m.template !== s.type) issues.push(`scene ${s.id} is a ${s.type} scene but its spec uses the ${m.template} template`);
     if (m.template === "title" && m.logo && !imageIds.has(m.logo)) issues.push(`scene ${s.id}: logo "${m.logo}" is not an asset id`);
-    if (m.template === "title" && !m.title && !m.subtitle && !m.logo) issues.push(`scene ${s.id}: a title card needs a title, a subtitle or a logo`);
+    if (m.template === "title" && !m.title?.trim() && !m.subtitle?.trim() && !m.logo) issues.push(`scene ${s.id}: a title card needs a title, a subtitle or a logo`);
     const colors = m.template === "title" && m.logo ? logoColors.get(m.logo) : undefined;
     if (m.template === "title" && m.logo && colors) {
       // What is behind the logo: its plate, or the card background (both ends of a gradient).
@@ -171,6 +171,13 @@ export const ReviewerOutputSchema = z.object({
   checked: z.array(z.string()),
 });
 export const CHECKLIST_ITEMS = 15;
+
+// What the Reviewer is told about the user's own changes to a scene (or the video).
+export function userChangesNoteFor(changeLog: Parameters<typeof changesForCurrentPlan>[0], sceneId?: string): string {
+  const changes = changesForCurrentPlan(changeLog, sceneId);
+  if (!changes.length) return "";
+  return `The user changed this ${sceneId ? "scene" : "video"} on purpose:\n${changes.map((c) => `- ${JSON.stringify(c.change)}`).join("\n")}\nWhere an acceptance criterion quotes the old text or content, judge it against the user's change instead.`;
+}
 
 // The Reviewer's task for one review request.
 export function reviewTask(req: ReviewRequest, changesNote = ""): string {
@@ -485,11 +492,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   }
 
   // User edits win over the Director's acceptance criteria that quote old content.
-  const userChangesNote = (sceneId?: string) => {
-    const changes = changesForCurrentPlan(store.state.changeLog, sceneId);
-    if (!changes.length) return "";
-    return `The user changed this ${sceneId ? "scene" : "video"} on purpose:\n${changes.map((c) => `- ${JSON.stringify(c.change)}`).join("\n")}\nWhere an acceptance criterion quotes the old text or content, judge it against the user's change instead.`;
-  };
+  const userChangesNote = (sceneId?: string) => userChangesNoteFor(store.state.changeLog, sceneId);
 
   // ---- Reviewer (second check layer) ----
   let reviewCount = 0;

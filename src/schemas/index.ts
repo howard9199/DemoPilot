@@ -258,8 +258,8 @@ export type VisualStyle = z.infer<typeof VisualStyleSchema>;
 export const MotionSpecSchema = z.discriminatedUnion("template", [
   z.object({
     template: z.literal("title"),
-    // Optional: a card can show only the logo.
-    title: z.string().trim().min(1).max(60).optional(),
+    // Optional: a card can show only the logo (a blank title counts as none).
+    title: z.string().max(60).optional(),
     subtitle: z.string().max(90).optional(),
     logo: z.string().optional(),
     // A rounded plate behind the logo, for a logo that is not readable on the background.
@@ -277,7 +277,7 @@ export type MotionSpec = z.infer<typeof MotionSpecSchema>;
 
 // The text a spec puts on screen (title, transition text, caption or super).
 export function specText(m: MotionSpec): string {
-  if (m.template === "title") return m.title ?? "";
+  if (m.template === "title") return m.title?.trim() ?? "";
   if (m.template === "transition") return m.text ?? "";
   if (m.template === "image") return m.caption ?? "";
   return m.super?.text ?? "";
@@ -294,7 +294,7 @@ export function withSpecText(m: MotionSpec, text: string): MotionSpec | null {
   else next = { ...m, super: t ? { text: t, fromS: m.super?.fromS ?? 0.5, toS: m.super?.toS ?? 4 } : undefined };
   const r = MotionSpecSchema.safeParse(JSON.parse(JSON.stringify(next)));
   if (!r.success) return null;
-  if (r.data.template === "title" && !r.data.title && !r.data.subtitle && !r.data.logo) return null;
+  if (r.data.template === "title" && !r.data.title?.trim() && !r.data.subtitle?.trim() && !r.data.logo) return null;
   return r.data;
 }
 
