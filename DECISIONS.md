@@ -219,6 +219,7 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 | 審核點的顯示狀態 | API 由 `state.json` 推導 run 狀態（running、thinking、waiting、failed、done、stopped）與每個審核點的狀態（waiting、approved、updating、outdated、not-reached）；過期的頁面變淡並停用按鈕，導覽列標示每個審核點的狀態 | `docs/ISSUES.md` 第 2、6 項 |
 | 重新規劃時的舊 scene 檔案 | 在 `direct` 步驟寫出新分鏡時才移到 `scenes-replaced-*` | Director 失敗時，舊分鏡與它的檔案保持一致 |
 | 分鏡長度 | Director 的分鏡總長必須在使用者選擇的長度 ±15% 內，否則退回 Director | 原本只檢查 30–60 秒 |
+| 部署的 app 中途停止 | 每次演練與錄影前、以及錄影失敗後都檢查部署網址；app 不在時讓 run 停下並說明，不消耗 scene 的重試次數、不交給 Operator。續跑時若 app 不在，自動重新執行 Deployer（要求盡量用同一個網址），網址改變時同步改寫所有操作腳本的 `startUrl` | 使用者的 run 中，demo 實例的 gateway 在錄影途中被外部停止，s05 的三次錄影全部失敗，其中一次還把「app 不在」當成腳本問題交給 Operator |
 | 停止部署 | Run 頁的「Stop the deployed app」依 `deployment.json` 記錄的停止指令執行，指令同樣經過 shell 防護 | Deployer 的背景程式只記在記憶體，server 重啟後無法停止 |
 | 旁白修改後是否重錄 | 新旁白加 0.5 秒超過錄影長度，或長度變化超過 20% 才重錄 | 依設計文件 §7 |
 | 演練階段的錄影意見 | `rerecord` 在還沒有錄影時改為重新演練該 scene | 審核點 5 只有演練截圖 |

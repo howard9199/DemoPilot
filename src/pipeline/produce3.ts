@@ -53,6 +53,8 @@ export type M3Hooks = {
   review: (req: ReviewRequest) => Promise<ReviewResult>;
   // M4: a user review point (pauses interactive runs until approved).
   gate: (point: "review-roughcut" | "review-final") => Promise<void>;
+  // Throws when the deployed app is not answering (not the scene's fault).
+  ensureApp: () => Promise<void>;
 };
 
 export type M3Context = {
@@ -112,6 +114,8 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
       await log(`  ${s.id}: action script updated for the user's request`);
     }
     for (let attempt = 1; attempt <= MAX_SCENE_ATTEMPTS; attempt++) {
+      // A stopped app stops the run here, without using up this scene's attempts.
+      await hooks.ensureApp();
       if (problem && scriptProblem) {
         const fixed = await hooks.repairScript(s, problem, await scriptOf(s));
         await writeJson(path.join(sceneDir(s.id), "action-script.json"), fixed);
@@ -141,6 +145,8 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
         return;
       } catch (e) {
         problem = e instanceof Error ? e.message : String(e);
+        // A step that failed because the app went away is not a script problem.
+        await hooks.ensureApp();
         // The recorder prefixes failures of individual action steps with "step N".
         scriptProblem = /^step \d+/.test(problem);
         await log(`  ${s.id}: recording attempt ${attempt} failed: ${problem}`);

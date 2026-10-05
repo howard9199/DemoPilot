@@ -111,3 +111,23 @@ describe("M2 data formats", () => {
     expect(OperatorOutputSchema.safeParse({ script: { ...script, steps: [{ kind: "drag" }] }, projectedDurationMs: 1, notes: "" }).success).toBe(false);
   });
 });
+
+describe("redeploy on another address", () => {
+  it("moves every action script to the new origin", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { moveScriptOrigins } = await import("../src/pipeline/auto.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dp-scenes-"));
+    for (const [id, url] of [["s02", "http://127.0.0.1:18871/"], ["s03", "http://127.0.0.1:18871/chat?x=1"], ["s04", "http://localhost:9999/"]]) {
+      fs.mkdirSync(path.join(dir, id));
+      fs.writeFileSync(path.join(dir, id, "action-script.json"), JSON.stringify({ sceneId: id, startUrl: url, steps: [] }));
+    }
+    fs.mkdirSync(path.join(dir, "s01")); // a title scene has no script
+    expect(await moveScriptOrigins(dir, "http://127.0.0.1:18871", "http://127.0.0.1:18872")).toBe(2);
+    const read = (id: string) => JSON.parse(fs.readFileSync(path.join(dir, id, "action-script.json"), "utf8")).startUrl;
+    expect(read("s02")).toBe("http://127.0.0.1:18872/");
+    expect(read("s03")).toBe("http://127.0.0.1:18872/chat?x=1");
+    expect(read("s04")).toBe("http://localhost:9999/");
+  });
+});

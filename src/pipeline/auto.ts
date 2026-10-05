@@ -228,6 +228,19 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   await gate("review-brief");
   const assets = parseOrThrow(AssetListSchema, await readJson(path.join(runDir, "assets.json")), "assets.json") as AssetList;
 
+  // The deployed app may have stopped since the deploy step (reboot, container
+  // stopped from outside). Deploy again instead of failing every later step.
+  let previousDeployment: Deployment | null = null;
+  if (store.isDone("deploy") && !store.isDone("final")) {
+    const prev = parseOrThrow(DeploymentSchema, await readJson(path.join(runDir, "deployment.json")), "deployment.json");
+    if (!(await waitHealthy(prev.url, 15000)).ok) {
+      await log(`  the deployed app at ${prev.url} is not reachable; deploying it again`);
+      previousDeployment = prev;
+      store.state.steps.deploy = { status: "pending", attempts: 0 };
+      await store.save();
+    }
+  }
+
   await step("deploy", () =>
     guarded("deploy", async () => {
       const workDir = path.join(runDir, "deploy");
@@ -242,8 +255,13 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
             `DemoPilot workspace for your files and logs: ${workDir}`,
             `Suggested isolated compose project name: demopilot-${slug(brief.name)}`,
             `If a login is needed, save the login state with browser_save_login (it is stored at ${storageStatePath}).`,
+            previousDeployment
+              ? `This app was deployed before but is no longer reachable. Bring it back, at the same URL (${previousDeployment.url}) if at all possible: recorded action scripts use that URL. Previous deployment record:\n${JSON.stringify(previousDeployment, null, 2)}`
+              : "",
             `Project brief (from the Analyst):\n${JSON.stringify(brief, null, 2)}`,
-          ].join("\n\n"),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
           outputSchema: DeployerOutputSchema,
           builtinTools: ["Read", "Glob", "Grep"],
           mcpServers: {
@@ -275,11 +293,17 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   );
   const deployment = parseOrThrow(DeploymentSchema, await readJson(path.join(runDir, "deployment.json")), "deployment.json");
   const loginState = deployment.login.required ? deployment.login.storageStatePath : undefined;
-  // Services may have stopped since the deploy step (e.g. on resume after a reboot).
-  if (!store.isDone("final")) {
-    const h = await httpCheck(deployment.url);
-    if (!h.ok) throw new Error(`the deployed app at ${deployment.url} is not reachable; re-run the deploy step (delete it from state.json) or start it again`);
+  // A redeploy on another address: point the recorded action scripts at it.
+  if (previousDeployment && new URL(previousDeployment.url).origin !== new URL(deployment.url).origin) {
+    const moved = await moveScriptOrigins(scenesDir, new URL(previousDeployment.url).origin, new URL(deployment.url).origin);
+    await log(`  the app moved from ${previousDeployment.url} to ${deployment.url}; updated ${moved} action script(s)`);
   }
+  // Checked before each recording and rehearsal: a stopped app is not the
+  // script's fault, so the scene keeps its attempts and the Operator is not asked.
+  const ensureApp = async () => {
+    const h = await waitHealthy(deployment.url, 30000);
+    if (!h.ok) throw new AppUnavailableError(deployment.url);
+  };
 
   // The user's choices from the brief review point, and a re-plan request.
   const preferenceText = () => {
@@ -533,6 +557,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         let extra = st.operatorRequest ? `The user asked for this: ${st.operatorRequest}` : "";
         let accepted: ActionScript | null = null;
         for (let attempt = 1; attempt <= 3 && !accepted; attempt++) {
+          await ensureApp();
           const script = await operate(scene, extra);
           // Layer 1: the program re-runs the final script itself; the agent's word is not enough.
           const dir = path.join(scenesDir, scene.id, "rehearsal");
@@ -616,11 +641,33 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
       reviseMotion,
       review,
       gate: (point) => gate(point),
+      ensureApp,
     },
   );
   await checkSource(ctx, snapshot, "end of run");
   if (opts.exportDir) await exportFinal(ctx, finalPath, opts.exportDir);
   return { runDir, finalPath };
+}
+
+// The deployed app stopped answering; raised instead of blaming the scene.
+export class AppUnavailableError extends Error {
+  constructor(public readonly url: string) {
+    super(`the deployed app at ${url} stopped answering; resume the run to deploy it again`);
+  }
+}
+
+// Rewrites the startUrl origin of every scene's action script.
+export async function moveScriptOrigins(scenesDir: string, from: string, to: string): Promise<number> {
+  let n = 0;
+  for (const id of await fs.readdir(scenesDir).catch(() => [] as string[])) {
+    const f = path.join(scenesDir, id, "action-script.json");
+    const script = await readJson(f).catch(() => null) as { startUrl?: string } | null;
+    if (!script?.startUrl || !script.startUrl.startsWith(from)) continue;
+    script.startUrl = to + script.startUrl.slice(from.length);
+    await writeJson(f, script);
+    n++;
+  }
+  return n;
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "app";
