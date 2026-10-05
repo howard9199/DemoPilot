@@ -144,3 +144,37 @@ describe("source snapshot", () => {
     expect(await diffSource(snap)).toEqual([{ path: "index.html", change: "modified" }]);
   });
 });
+
+describe("agent models and OpenAI tools", async () => {
+  const { parseModel, modelFor, agentModels } = await import("../src/agents/runAgent.js");
+  const { localTools, globToRegExp } = await import("../src/agents/localTools.js");
+  it("chooses a provider per agent", () => {
+    expect(parseModel("openai:gpt-6-luna")).toEqual({ provider: "openai", model: "gpt-6-luna" });
+    expect(parseModel("claude-opus-5-5")).toEqual({ provider: "claude", model: "claude-opus-5-5" });
+    expect(parseModel("gpt-6-sol")).toEqual({ provider: "openai", model: "gpt-6-sol" });
+    const env = { DEMOPILOT_MODEL: "claude-opus-5-5", DEMOPILOT_MODEL_REVIEWER: "openai:gpt-6-luna", DEMOPILOT_MODEL_MOTION_DESIGNER: "openai:gpt-6-sol" };
+    expect(modelFor("reviewer", env).provider).toBe("openai");
+    expect(modelFor("operator", env).model).toBe("claude-opus-5-5");
+    expect(agentModels(env)["motion-designer"]).toBe("openai:gpt-6-sol");
+  });
+  it("matches globs like Claude Code's Glob", () => {
+    expect(globToRegExp("**/*.tsx").test("src/a/b.tsx")).toBe(true);
+    expect(globToRegExp("**/*.tsx").test("b.tsx")).toBe(true);
+    expect(globToRegExp("*.{css,scss}").test("x.scss")).toBe(true);
+    expect(globToRegExp("*.css").test("a/x.css")).toBe(false);
+  });
+  it("keeps secrets and other directories out of the OpenAI Read and Grep tools", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dp-local-"));
+    fs.writeFileSync(path.join(dir, ".env"), "API_KEY=sk-secret\n");
+    fs.writeFileSync(path.join(dir, "app.ts"), "const key = process.env.API_KEY;\n");
+    const tools = Object.fromEntries(localTools(["Read", "Glob", "Grep"], [dir], dir).map((t) => [t.name, t]));
+    const read = await tools.Read.handler({ file_path: path.join(dir, ".env") });
+    expect(read.isError).toBe(true);
+    expect((await tools.Read.handler({ file_path: "/etc/hostname" })).isError).toBe(true);
+    expect((await tools.Read.handler({ file_path: path.join(dir, "app.ts") })).content[0].text).toContain("process.env.API_KEY");
+    const grep = await tools.Grep.handler({ pattern: "API_KEY", output_mode: "content" });
+    expect(grep.content[0].text).toContain("app.ts");
+    expect(grep.content[0].text).not.toContain("sk-secret");
+    expect((await tools.Grep.handler({ pattern: "x", glob: ".env*" })).isError).toBe(true);
+  });
+});

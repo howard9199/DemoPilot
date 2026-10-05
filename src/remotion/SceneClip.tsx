@@ -152,7 +152,10 @@ const Title: React.FC<{ p: TitleClipProps; style: ClipStyle }> = ({ p, style }) 
           {p.subtitle}
         </div>
       ) : null}
-      <div style={{ marginTop: 40, height: 8, width: interpolate(frame, [16, 40], [0, 220], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }), borderRadius: 4, background: style.palette.accent }} />
+      {/* The accent bar underlines text; a logo-only card shows just the logo. */}
+      {p.title || p.subtitle ? (
+        <div style={{ marginTop: 40, height: 8, width: interpolate(frame, [16, 40], [0, 220], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }), borderRadius: 4, background: style.palette.accent }} />
+      ) : null}
     </AbsoluteFill>
   );
 };

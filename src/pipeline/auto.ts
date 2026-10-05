@@ -27,8 +27,8 @@ import {
   type Storyboard,
   type VisualStyle,
 } from "../schemas/index.js";
-import { REPO_ROOT } from "../util/env.js";
-import { runAgent, toolsUsed } from "../agents/runAgent.js";
+import { loadEnv, REPO_ROOT } from "../util/env.js";
+import { agentModels, runAgent, toolsUsed } from "../agents/runAgent.js";
 import { browserServer, motionServer, projectServer, rehearseServer, reviewServer, shellServer } from "../mcp/index.js";
 import { BrowserSession } from "../tools/browser/session.js";
 import { rehearseActionScript } from "../tools/rehearse/index.js";
@@ -172,6 +172,23 @@ export const ReviewerOutputSchema = z.object({
 });
 export const CHECKLIST_ITEMS = 15;
 
+// The Reviewer's task for one review request.
+export function reviewTask(req: ReviewRequest, changesNote = ""): string {
+  const acceptance = req.scene?.acceptance ?? [];
+  const sceneText = req.scene ? { narration: req.scene.narration, onScreenText: req.scene.onScreenText, steps: req.scene.steps } : null;
+  return [
+    `Review stage: ${req.stage}${req.scene ? ` — scene ${req.scene.id} (${req.scene.type})` : " — the whole rough cut"}.`,
+    sceneText ? `Scene:\n${JSON.stringify(sceneText, null, 2)}` : "",
+    acceptance.length ? `Acceptance criteria (cite them as A1, A2, ...):\n${acceptance.map((a, i) => `A${i + 1}. ${a}`).join("\n")}` : "",
+    req.checks ? `Programmatic checks (already passed):\n${req.checks.items.map((i) => `- ${i.name} = ${i.value} (${i.threshold})`).join("\n")}` : "",
+    `Images to look at (open each with Read):\n${req.images.map((i) => `- ${i.path} — ${i.label}`).join("\n")}`,
+    req.notes ?? "",
+    changesNote,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export function reviewVerdict(out: z.infer<typeof ReviewerOutputSchema>, acceptanceCount: number): { pass: boolean; issues: string[]; minor: string[]; checked: string[] } {
   const valid = (rule: string) => {
     const m = rule.trim().toUpperCase().match(/^([AC])(\d+)$/);
@@ -245,6 +262,15 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
       throw new WaitingForUser(point);
     });
   await log(`auto run ${runId} for ${projectDir}`);
+  // Which model each agent uses, so runs can be compared.
+  loadEnv();
+  const models = agentModels();
+  const distinct = [...new Set(Object.values(models))];
+  await log(`  models: ${distinct.length === 1 ? `${distinct[0]} for every agent` : Object.entries(models).map(([a, m]) => `${a} ${m}`).join(", ")}`);
+  if (JSON.stringify(store.state.models) !== JSON.stringify(models)) {
+    store.state.models = models;
+    await store.save();
+  }
 
   await step("preflight", async () => {
     const st = await fs.stat(projectDir).catch(() => null);
@@ -491,17 +517,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     const outDir = path.join(runDir, "review-frames", `${req.stage}-${req.scene?.id ?? "all"}-${++reviewCount}`);
     const r = await runAgent({
       name: "reviewer",
-      task: [
-        `Review stage: ${req.stage}${req.scene ? ` — scene ${req.scene.id} (${req.scene.type})` : " — the whole rough cut"}.`,
-        sceneText ? `Scene:\n${JSON.stringify(sceneText, null, 2)}` : "",
-        acceptance.length ? `Acceptance criteria (cite them as A1, A2, ...):\n${acceptance.map((a, i) => `A${i + 1}. ${a}`).join("\n")}` : "",
-        req.checks ? `Programmatic checks (already passed):\n${req.checks.items.map((i) => `- ${i.name} = ${i.value} (${i.threshold})`).join("\n")}` : "",
-        `Images to look at (open each with Read):\n${req.images.map((i) => `- ${i.path} — ${i.label}`).join("\n")}`,
-        req.notes ?? "",
-        changesNote,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      task: reviewTask(req, changesNote),
       outputSchema: ReviewerOutputSchema,
       builtinTools: ["Read"],
       mcpServers: { review: reviewServer(req.videos ?? {}, outDir) },

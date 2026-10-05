@@ -1,5 +1,6 @@
 // Environment checks before a run (DESIGN.md §8 "Environment incomplete").
 // Every failed item carries a platform-specific fix.
+import { agentModels } from "../../agents/runAgent.js";
 import { chromium } from "playwright";
 import { loadEnv } from "../../util/env.js";
 import { run } from "../../util/proc.js";
@@ -67,7 +68,13 @@ export async function preflight(opts: { urls?: string[]; requireAnthropic?: bool
     fix: `docker build -t ${RENDER_IMAGE} -f docker/render.Dockerfile docker`,
   });
 
-  const keys = ["FISH_SPEECH_API_KEY", ...(opts.requireAnthropic === false ? [] : ["ANTHROPIC_API_KEY"])];
+  // The model keys of the providers the agents use (see src/agents/runAgent.ts).
+  const providers = new Set(Object.values(agentModels()).map((m) => m.split(":")[0]));
+  const keys = [
+    "FISH_SPEECH_API_KEY",
+    ...(opts.requireAnthropic !== false && providers.has("claude") ? ["ANTHROPIC_API_KEY"] : []),
+    ...(opts.requireAnthropic !== false && providers.has("openai") ? ["OPENAI_API_KEY"] : []),
+  ];
   for (const k of keys) {
     const v = process.env[k];
     items.push({ name: `env ${k}`, pass: !!v && v.trim().length > 0, fix: `Add ${k}=... to the .env file in the DemoPilot repo root` });

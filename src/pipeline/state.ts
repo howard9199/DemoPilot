@@ -62,6 +62,8 @@ export const RunStateSchema = z.object({
   // M4
   reviews: z.record(z.string(), z.object({ status: z.enum(["pending", "approved"]), at: z.string().optional() })).default({}),
   waiting: z.string().optional(),
+  // The model of every agent ("provider:model") the last time the pipeline ran.
+  models: z.record(z.string(), z.string()).optional(),
   pendingChanges: z.array(z.object({ point: z.string(), change: ChangeSchema, at: z.string() })).default([]),
   changeLog: z
     .array(z.object({ point: z.string(), change: ChangeSchema, at: z.string(), affectedScenes: z.array(z.string()), resetSteps: z.array(z.string()) }))

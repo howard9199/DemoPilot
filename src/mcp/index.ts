@@ -1,8 +1,8 @@
-// In-process MCP servers that expose DemoPilot's tools to agents
-// (DESIGN.md §6). Tools return file paths and small JSON, never large content.
+// DemoPilot's tools for agents (DESIGN.md §6), grouped into servers. They are
+// SDK-neutral (define.ts); src/agents/ adapts them to the agent's provider. Tools return file paths and small JSON, never large content.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { tool, toolServer, type ToolText } from "./define.js";
 import { z } from "zod";
 import { run } from "../util/proc.js";
 import { BrowserSession } from "../tools/browser/session.js";
@@ -17,7 +17,6 @@ import {
   type ShellContext,
 } from "../tools/shell/index.js";
 
-type ToolText = { content: { type: "text"; text: string }[]; isError?: boolean };
 const ok = (data: unknown): ToolText => ({ content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] });
 const fail = (msg: string): ToolText => ({ content: [{ type: "text", text: msg }], isError: true });
 const guarded = async (fn: () => Promise<unknown>): Promise<ToolText> => {
@@ -75,7 +74,7 @@ export function extractColors(text: string): string[] {
 
 // Analyst: read-only helpers on top of the built-in Read/Glob/Grep.
 export function projectServer(projectDir: string) {
-  return createSdkMcpServer({
+  return toolServer({
     name: "project",
     version: "0.2.0",
     tools: [
@@ -173,12 +172,12 @@ export function browserTools(session: BrowserSession, opts: { allowSaveLogin?: s
 }
 
 export function browserServer(session: BrowserSession, opts: { allowSaveLogin?: string } = {}) {
-  return createSdkMcpServer({ name: "browser", version: "0.2.0", tools: browserTools(session, opts) });
+  return toolServer({ name: "browser", version: "0.2.0", tools: browserTools(session, opts) });
 }
 
 // Deployer: shell, process control, and a DemoPilot-owned workspace for files.
 export function shellServer(ctx: ShellContext) {
-  return createSdkMcpServer({
+  return toolServer({
     name: "shell",
     version: "0.2.0",
     tools: [
@@ -232,7 +231,7 @@ export function shellServer(ctx: ShellContext) {
 // Operator: rehearsal of whole action scripts, plus the browser for exploring.
 export function rehearseServer(outRoot: string, storageStatePath?: string) {
   let n = 0;
-  return createSdkMcpServer({
+  return toolServer({
     name: "rehearse",
     version: "0.2.0",
     tools: [
@@ -252,7 +251,7 @@ export function rehearseServer(outRoot: string, storageStatePath?: string) {
 
 // Motion Designer: renders preview frames of a proposed style and motion specs.
 export function motionServer(preview: (style: unknown, motions: unknown) => Promise<unknown>) {
-  return createSdkMcpServer({
+  return toolServer({
     name: "motion",
     version: "0.3.0",
     tools: [
@@ -268,7 +267,7 @@ export function motionServer(preview: (style: unknown, motions: unknown) => Prom
 
 // Reviewer: extra frames and contact sheets from the videos under review.
 export function reviewServer(videos: Record<string, string>, outDir: string) {
-  return createSdkMcpServer({
+  return toolServer({
     name: "review",
     version: "0.3.0",
     tools: [
