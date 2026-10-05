@@ -46,6 +46,14 @@ export function dropStaleAcceptance(acceptance: string[], oldText: string | unde
   });
 }
 
+// Criteria that quote any on-screen text the user replaced, whoever wrote them
+// (the Director, or an agent that rewrote the list later). A criterion that
+// quotes the current text stays even if it also matches an older one.
+export function withoutReplacedTexts(acceptance: string[], replaced: string[], current: string): string[] {
+  const cur = norm(current);
+  return acceptance.filter((a) => (cur && norm(a).includes(cur)) || replaced.every((t) => norm(t) === cur || dropStaleAcceptance([a], t).length > 0));
+}
+
 const atLeastOne = (acceptance: string[]) => (acceptance.length ? acceptance : ["The scene shows what its narration says."]);
 
 export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change: Change): ApplyResult {
@@ -57,6 +65,13 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
     return s;
   };
   const sceneState = (id: string) => (state.scenes[id] ??= { status: "approved" });
+  // On-screen texts the user replaced in this scene: recorded ones, and the
+  // user's own earlier texts in the change log.
+  const replacedTexts = (id: string) => [
+    ...(sceneState(id).replacedTexts ?? []),
+    ...changesForCurrentPlan(state.changeLog, id).flatMap((c) => (c.change.type === "onScreenText" && c.change.sceneId === id ? [c.change.text] : [])),
+  ];
+  const cleanAcceptance = (s: Storyboard["scenes"][number], list: string[]) => atLeastOne(withoutReplacedTexts(list, replacedTexts(s.id), s.onScreenText ?? ""));
   let affected: string[] = [];
   let resetSteps: string[] = [];
   const deleteFiles: string[] = [];
@@ -66,7 +81,7 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       const s = sceneOf(change.sceneId);
       const words = countWords(change.text);
       if (words > s.narrationWordLimit) throw new ChangeError(`scene ${s.id}: narration has ${words} words, the limit is ${s.narrationWordLimit}`);
-      s.acceptance = change.acceptance ?? atLeastOne(dropStaleAcceptance(s.acceptance, s.narration));
+      s.acceptance = change.acceptance ? cleanAcceptance(s, change.acceptance) : atLeastOne(dropStaleAcceptance(s.acceptance, s.narration));
       s.narration = change.text;
       const st = sceneState(s.id);
       if (st.narration) st.prevNarrationMs = st.narration.durationMs;
@@ -79,11 +94,10 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
     case "onScreenText": {
       const s = sceneOf(change.sceneId);
       const text = change.text.trim();
-      s.acceptance =
-        change.acceptance ??
-        atLeastOne([...dropStaleAcceptance(s.acceptance, s.onScreenText), ...(text ? [`The on-screen text reads exactly "${text}".`] : [])]);
-      s.onScreenText = text;
       const st = sceneState(s.id);
+      if (s.onScreenText?.trim() && s.onScreenText.trim() !== text) st.replacedTexts = [...new Set([...(st.replacedTexts ?? []), s.onScreenText.trim()])];
+      s.onScreenText = text;
+      s.acceptance = cleanAcceptance(s, [...(change.acceptance ?? s.acceptance), ...(!change.acceptance && text ? [`The on-screen text reads exactly "${text}".`] : [])]);
       // Written into the spec by the program; the Motion Designer is asked only if it does not fit.
       st.userText = text;
       affected = [s.id];
@@ -94,7 +108,7 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       const s = sceneOf(change.sceneId);
       const st = sceneState(s.id);
       st.motionRequest = [st.motionRequest, change.instructions].filter(Boolean).join("\n");
-      if (change.acceptance) s.acceptance = atLeastOne(change.acceptance);
+      if (change.acceptance) s.acceptance = cleanAcceptance(s, change.acceptance);
       affected = [s.id];
       resetSteps = resetFrom(state, "scenes");
       break;
@@ -110,7 +124,7 @@ export function applyChange(stateIn: RunState, storyboardIn: Storyboard, change:
       const s = sceneOf(change.sceneId);
       if (s.type !== "screen") throw new ChangeError(`scene ${s.id} is not a screen recording`);
       s.steps = change.steps;
-      if (change.acceptance) s.acceptance = atLeastOne(change.acceptance);
+      if (change.acceptance) s.acceptance = cleanAcceptance(s, change.acceptance);
       const st = sceneState(s.id);
       st.status = "approved"; // must be rehearsed again
       if (change.note) st.operatorRequest = change.note;

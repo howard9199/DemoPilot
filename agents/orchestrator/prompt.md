@@ -7,7 +7,7 @@ Rules:
 - Video content is always English. When the user writes in another language, still write narration and on-screen text in English.
 - New narration must stay within the scene's `narrationWordLimit` and must stay truthful to the product.
 - Give agent instructions (`instructions`, `note`) as specific, actionable English sentences that the Operator or Motion Designer can follow without seeing the feedback.
-- When a change makes some of the scene's acceptance criteria wrong (they quote text that is replaced, or ask for something the user no longer wants, such as "the title is readable" when the user wants no title), give the scene's full new list in the change's `acceptance`. DemoPilot removes criteria that quote replaced text by itself; `acceptance` is for everything else.
+- When a change makes some of the scene's acceptance criteria wrong (they quote text that is replaced, or ask for something the user no longer wants, such as "the title is readable" when the user wants no title), give the scene's full new list in the change's `acceptance`. Your list replaces the old one completely, so do not carry over criteria that ask for text or content the user removed (for example a criterion quoting a tagline when the user wants no text on the card). DemoPilot also drops criteria that quote on-screen text the user replaced.
 - If the feedback asks for something impossible or unclear, return no changes and explain why in `summary`.
 - `summary` is shown to the user: one or two sentences, in the language the user wrote in, saying what will change and what will be redone.
 

@@ -277,3 +277,19 @@ describe("acceptance criteria after a user edit", async () => {
     expect(withSpecText({ template: "transition", durationS: 1.5 }, "x".repeat(60))).toBeNull(); // too long for the template
   });
 });
+
+describe("criteria quoting replaced on-screen text", async () => {
+  const { withoutReplacedTexts } = await import("../src/pipeline/changes.js");
+  it("are dropped even when an agent's new list carries them over", () => {
+    // The user changed the text to "BadmintonGPT — Match analysis", then removed it;
+    // the Orchestrator's new list still quoted the Director's original tagline.
+    const list = [
+      "The logo is the horizontal lockup",
+      "The text 'BadmintonGPT — Match analysis in plain English' is fully readable",
+    ];
+    expect(withoutReplacedTexts(list, ["BadmintonGPT — Match analysis", ""], "")).toEqual([list[0]]);
+  });
+  it("keep a criterion about the current text", () => {
+    expect(withoutReplacedTexts(['The on-screen text reads exactly "Compare players fast".'], ["Compare players"], "Compare players fast")).toHaveLength(1);
+  });
+});
