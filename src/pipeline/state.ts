@@ -35,6 +35,8 @@ const SceneStateSchema = z.object({
   recording: z
     .object({ durationMs: z.number(), finishedAt: z.string(), attempts: z.number().int() })
     .optional(),
+  // Milliseconds cut from the end of the recording to keep the video within its limit.
+  trimMs: z.number().optional(),
   // M3: last clip that passed both check layers (render cache key).
   approvedClip: z.string().optional(),
   // Set when the user accepted approvedClip themselves (it did not pass the checks).

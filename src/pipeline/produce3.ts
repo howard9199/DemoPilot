@@ -32,12 +32,14 @@ import { checkMotionScene, checkScreenScene } from "../tools/measure/sceneChecks
 import { contactSheet, extractFrames, sampleTimes } from "../tools/review/frames.js";
 import { DeterministicFailure, NeedsUser, readJson, type RunContext } from "./produce.js";
 import { changesForCurrentPlan, needsRerecord } from "./changes.js";
+import { fitDuration, floorMs, tooLongMessage, type FitScene } from "./fit.js";
 import { addAttempt, attemptContext, historyNote, loadAttempts, rejectedAttempt, type AttemptLog } from "./attempts.js";
 
 // 1: Playwright's recorder (and CDP screencast) capture at CSS-pixel size even
 // with a higher device scale factor; a higher DPR only pads the video.
 export const RECORD_DPR = 1;
 export const MAX_SCENE_ATTEMPTS = 3;
+const MAX_VIDEO_S = 60;
 // A take can fail because the product did not answer as usual this time, so a
 // failed step is first retried with the same script; one more take is allowed for that.
 export const MAX_RECORD_ATTEMPTS = 4;
@@ -113,6 +115,16 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
       await log(`  ${s.id}: narration ${r.durationMs} ms, ${r.words.length} words`);
       checkpoint(`narration:${s.id}`);
     }
+    // The narration alone fixes most of the length: stop now, before anything is
+    // recorded or rendered, if the video cannot fit even with every hold shortened.
+    const est: FitScene[] = [];
+    for (const s of scenes) {
+      const n = store.state.scenes[s.id].narration!.durationMs;
+      const min = s.type === "screen" ? floorMs("screen", n) : floorMs(s.type, n);
+      est.push({ id: s.id, type: s.type, lengthMs: min, minMs: min });
+    }
+    const fit = fitDuration(est);
+    if (!fit.fits) throw new Error(tooLongMessage(fit, scenes.map((s) => ({ id: s.id, narrationMs: store.state.scenes[s.id].narration!.durationMs }))));
   });
 
   const recordOne = async (s: Scene): Promise<void> => {
@@ -161,6 +173,7 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
         }
         st.recording = { durationMs: r.clickLog.durationMs, finishedAt: new Date().toISOString(), attempts: attempt };
         delete st.approvedClip;
+        delete st.trimMs;
         await store.save();
         await log(`  ${s.id}: recorded ${r.clickLog.durationMs} ms, ${r.clickLog.events.length} events`);
         return;
@@ -195,7 +208,7 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     const narrationMs = store.state.scenes[s.id].narration!.durationMs;
     if (s.type === "screen") {
       const clicks = parseOrThrow(ClickLogSchema, await readJson(path.join(sceneDir(s.id), "clicks.json")), `${s.id}/clicks.json`);
-      return clicks.durationMs;
+      return clicks.durationMs - (store.state.scenes[s.id].trimMs ?? 0);
     }
     const motion = await motionOf(s);
     const base = "durationS" in motion ? motion.durationS * 1000 : 0;
@@ -381,7 +394,47 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     }
   };
 
+  // With every recording made, shorten holds if the video would be too long.
+  const fitToLimit = async () => {
+    const items: FitScene[] = [];
+    for (const s of scenes) {
+      const st = store.state.scenes[s.id];
+      const n = st.narration!.durationMs;
+      if (s.type === "screen") {
+        const clicks = parseOrThrow(ClickLogSchema, await readJson(path.join(sceneDir(s.id), "clicks.json")), `${s.id}/clicks.json`);
+        const lastEnd = Math.max(0, ...clicks.events.map((e) => e.typingEndMs ?? e.tMs));
+        items.push({ id: s.id, type: "screen", lengthMs: clicks.durationMs, minMs: Math.min(clicks.durationMs, floorMs("screen", n, lastEnd)) });
+      } else {
+        const len = await durationOf(s);
+        items.push({ id: s.id, type: s.type, lengthMs: len, minMs: Math.min(len, floorMs(s.type, n)) });
+      }
+    }
+    const fit = fitDuration(items);
+    if (!fit.fits) throw new Error(tooLongMessage(fit, scenes.map((s) => ({ id: s.id, narrationMs: store.state.scenes[s.id].narration!.durationMs }))));
+    for (const it of items) {
+      const st = store.state.scenes[it.id];
+      const want = fit.lengthsMs[it.id];
+      if (it.type === "screen") {
+        const trim = it.lengthMs - want;
+        if ((st.trimMs ?? 0) !== trim) {
+          if (trim > 0) st.trimMs = trim;
+          else delete st.trimMs;
+          await log(`  ${it.id}: ${trim > 0 ? `the last ${(trim / 1000).toFixed(1)} s of the recording are cut` : "the full recording is used"} to keep the video within ${MAX_VIDEO_S} s`);
+        }
+      } else if (want < it.lengthMs) {
+        const s = scenes.find((x) => x.id === it.id)!;
+        const motion = await motionOf(s);
+        if ("durationS" in motion) {
+          await writeJson(path.join(sceneDir(s.id), "motion.json"), { ...motion, durationS: Math.max(0.6, Math.floor(want / 100) / 10) });
+          await log(`  ${it.id}: shortened to ${(want / 1000).toFixed(1)} s to keep the video within ${MAX_VIDEO_S} s`);
+        }
+      }
+    }
+    await store.save();
+  };
+
   await step("scenes", async () => {
+    await fitToLimit();
     for (const s of scenes) {
       await processScene(s);
       checkpoint(`scenes:${s.id}`);
