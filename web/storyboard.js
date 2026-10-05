@@ -66,13 +66,15 @@ const load = async () => {
   const fileInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/svg+xml,image/webp" });
   const replaceSel = h("select", {}, h("option", { value: "" }, "Add as a new image"), ...(r.assets?.images ?? []).map((i) => h("option", { value: i.id }, `Replace ${i.id}`)));
   const upOut = h("span", { class: "note" });
+  let uploaded = false;
   const upload = async () => {
     const file = fileInput.files[0];
     if (!file) return;
     const data = btoa(new Uint8Array(await file.arrayBuffer()).reduce((s, b) => s + String.fromCharCode(b), ""));
     try {
       const res = await api.uploadAsset(runId, { name: file.name.replace(/[^\w.-]/g, "_"), dataBase64: data, replaceAssetId: replaceSel.value || undefined });
-      upOut.textContent = `Uploaded as ${res.assetId}. Approve (or save) to use it.`;
+      uploaded = true;
+      upOut.textContent = `Uploaded as ${res.assetId}. Save or approve to use it.`;
     } catch (e) {
       upOut.textContent = `Error: ${e.message}`;
     }
@@ -87,7 +89,7 @@ const load = async () => {
     h("section", { class: "card" }, h("h2", {}, "Images"), h("div", { class: "grid" }, ...(r.assets?.images ?? []).map((i) => h("div", {}, h("b", {}, i.id), h("div", { class: "note" }, `${i.source}: ${i.purpose}`)))),
       h("div", { class: "row" }, fileInput, replaceSel, h("button", { onclick: upload }, "Upload")), upOut),
     h("div", { class: "actions" },
-      h("button", { onclick: async () => { try { const c = changes(); if (!c.length) { saveOut.textContent = "No edits."; return; } const res = await api.edit(runId, POINT, { changes: c }); saveOut.textContent = `Saved ${res.applied.length} edit(s); previews are being refreshed.`; } catch (e) { saveOut.textContent = `Error: ${e.message}`; } } }, "Save edits and refresh previews"), saveOut),
+      h("button", { onclick: async () => { try { const c = changes(); if (!c.length && !uploaded) { saveOut.textContent = "No edits."; return; } const res = await api.edit(runId, POINT, { changes: c }); uploaded = false; saveOut.textContent = `Saved ${res.applied.length} edit(s); DemoPilot will come back to this page with refreshed previews.`; } catch (e) { saveOut.textContent = `Error: ${e.message}`; } } }, "Save edits and refresh previews"), saveOut),
     approveButton(POINT, () => ({ changes: changes() }), "Approve (with my edits) and continue"),
     feedbackForm(POINT, r.scenes.map((s) => s.id)),
   );

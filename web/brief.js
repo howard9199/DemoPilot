@@ -51,15 +51,20 @@ const load = async () => {
       h("div", { class: "row" }, h("label", {}, "Audience"), audience, h("label", {}, "Length (s)"), duration),
       h("details", {}, h("summary", {}, "Notes for the Director"), notes)),
     images.length ? h("p", { class: "note" }, `${images.length} image(s) found in the project, including ${images.slice(0, 2).map((i) => i.id).join(", ")}. You can replace them on the storyboard page.`) : null,
-    approveButton(POINT, () => ({
-      preferences: {
+    r.planned ? h("p", { class: "note warn" }, "The storyboard already exists. Approving changed choices plans the whole video again: the scenes, rehearsals, recordings and later reviews are redone. The deployment is kept.") : null,
+    approveButton(POINT, () => {
+      const preferences = {
         featureIds: boxes.filter((b) => b.checked).map((b) => b.value),
         customFeatures: custom,
         audience: audience.value || undefined,
         targetDurationS: Number(duration.value),
         notes: notes.value || undefined,
-      },
-    })),
+      };
+      const same = (a, b) => JSON.stringify(Array.isArray(a) ? [...a].sort() : (a ?? null)) === JSON.stringify(Array.isArray(b) ? [...b].sort() : (b ?? null));
+      const changed = Object.keys(preferences).some((k) => !same(preferences[k], r.preferences[k]));
+      if (r.planned && changed && !confirm("Plan the whole video again with these choices?")) return null;
+      return { preferences };
+    }),
   );
 };
 await statusBanner(POINT, load);

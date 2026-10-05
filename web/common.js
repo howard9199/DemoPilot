@@ -103,8 +103,14 @@ export function approveButton(point, getBody, label = "Approve and continue") {
       b.disabled = true;
       try {
         const body = getBody ? await getBody() : {};
+        if (body === null) return; // cancelled by the page
         const r = await api.approve(runId, point, body);
-        out.textContent = r.applied.length ? `Approved with ${r.applied.length} edit(s). DemoPilot continues.` : "Approved. DemoPilot continues.";
+        const replanned = r.applied.some((a) => a.change.type === "replan");
+        out.textContent = replanned
+          ? "Approved. DemoPilot is planning the video again with your new choices."
+          : r.applied.length
+            ? `Approved with ${r.applied.length} edit(s). DemoPilot continues.`
+            : "Approved. DemoPilot continues.";
       } catch (e) {
         out.textContent = `Error: ${e.message}`;
       } finally {

@@ -45,3 +45,4 @@ details p { margin: 4px 0 4px 28px; }
 ul.features li details summary { text-align: right; }
 .row label { white-space: nowrap; }
 button.link { border: 0; background: none; color: #5b6773; font-size: 13px; padding: 0; margin-left: auto; }
+.note.warn { color: #8a5a00; background: #fff4d6; padding: 8px 12px; border-radius: 6px; }

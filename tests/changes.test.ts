@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyChange, ChangeError, needsRerecord } from "../src/pipeline/changes.js";
+import { applyChange, briefChoicesChanged, canApprove, ChangeError, needsRerecord, reopenReview, replanForBrief } from "../src/pipeline/changes.js";
 import { StateStore, type RunState } from "../src/pipeline/state.js";
 import type { Storyboard } from "../src/schemas/index.js";
 
@@ -134,5 +134,37 @@ describe("re-record after a narration edit", () => {
     expect(needsRerecord(10000, 11800, 12000)).toBe(true); // + 0.5 s tail no longer fits
     expect(needsRerecord(10000, 7000, 12000)).toBe(true); // 30% shorter
     expect(needsRerecord(undefined, 5000, undefined)).toBe(false);
+  });
+});
+
+describe("review points", () => {
+  it("re-plans when brief choices change after the storyboard exists", () => {
+    const prev = { featureIds: ["a", "b"], audience: "coaches", targetDurationS: 45 };
+    expect(replanForBrief(prev, { featureIds: ["b", "a"], audience: "coaches", targetDurationS: 45 }, true)).toBeNull();
+    expect(replanForBrief(prev, { ...prev, featureIds: ["a"] }, false)).toBeNull(); // no storyboard yet
+    const r = replanForBrief(prev, { ...prev, customFeatures: ["Dark mode"], targetDurationS: 40 }, true);
+    expect(r?.type).toBe("replan");
+    expect(briefChoicesChanged(prev, { ...prev, customFeatures: ["Dark mode"], targetDurationS: 40 })).toEqual(["customFeatures", "targetDurationS"]);
+  });
+  it("a brief re-plan redoes everything from the storyboard but keeps the deployment", () => {
+    const r = applyChange(doneState(), sb, replanForBrief({ audience: "a" }, { audience: "b" }, true)!);
+    expect(r.state.steps.deploy.status).toBe("done");
+    expect(r.state.steps["review-brief"].status).toBe("done");
+    expect(r.state.steps.direct.status).toBe("pending");
+    for (const p of ["review-storyboard", "review-rehearsal", "review-roughcut", "review-final"]) expect(r.state.reviews[p].status).toBe("pending");
+  });
+  it("edits on a passed review point bring the run back to it", () => {
+    const st = reopenReview(doneState(), "review-storyboard");
+    expect(st.steps["review-storyboard"].status).toBe("pending");
+    expect(st.reviews["review-storyboard"].status).toBe("pending");
+    expect(st.steps.rehearse.status).toBe("done"); // later work is kept unless a change resets it
+  });
+  it("only approves review points the run has reached", () => {
+    const st = StateStore.fresh("r", "/p", "auto");
+    st.steps.analyze = { status: "done", attempts: 1 };
+    st.waiting = "review-brief";
+    expect(canApprove(st, "review-brief")).toBe(true);
+    expect(canApprove(st, "review-roughcut")).toBe(false);
+    expect(canApprove(doneState(), "review-roughcut")).toBe(true);
   });
 });

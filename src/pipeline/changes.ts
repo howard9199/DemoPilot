@@ -3,7 +3,7 @@
 // must run again. Every production step keeps per-scene progress (narration,
 // recording, approved clip hash), so resetting a step only redoes the scenes
 // whose inputs actually changed; clips of untouched scenes hit the render cache.
-import { countWords, type Change, type Storyboard } from "../schemas/index.js";
+import { countWords, type Change, type Preferences, type Storyboard } from "../schemas/index.js";
 import { AUTO_STEP_NAMES, type RunState } from "./state.js";
 
 export type ApplyResult = {
@@ -148,4 +148,37 @@ export function needsRerecord(prevNarrationMs: number | undefined, newNarrationM
   if (newNarrationMs + 500 > recordingMs) return true;
   if (!prevNarrationMs) return false;
   return Math.abs(newNarrationMs - prevNarrationMs) / prevNarrationMs > 0.2;
+}
+
+// ---- review points (docs/M4-spec.md) ----
+
+// Brief choices that change what the video is about.
+export function briefChoicesChanged(prev: Preferences, next: Preferences): string[] {
+  const norm = (v: unknown) => JSON.stringify(Array.isArray(v) ? [...v].sort() : (v ?? null));
+  const keys: (keyof Preferences)[] = ["featureIds", "customFeatures", "audience", "targetDurationS", "notes"];
+  return keys.filter((k) => k in next && norm(next[k]) !== norm(prev[k]));
+}
+
+// A re-plan when brief choices change after the storyboard was already written;
+// null when nothing needs to be redone (no plan yet, or nothing changed).
+export function replanForBrief(prev: Preferences, next: Preferences, planned: boolean): Change | null {
+  if (!planned) return null;
+  const changed = briefChoicesChanged(prev, next);
+  if (!changed.length) return null;
+  return { type: "replan", instructions: `The user changed the brief choices (${changed.join(", ")}). Plan the video again for the new choices.` };
+}
+
+// Makes a review point wait for the user again (after edits or feedback on it),
+// so the run comes back to that page with fresh data.
+export function reopenReview(state: RunState, point: string): RunState {
+  const next = clone(state);
+  if (next.steps[point]) next.steps[point] = { status: "pending", attempts: 0 };
+  next.reviews[point] = { status: "pending" };
+  return next;
+}
+
+// Whether a review point can be approved now: the run is waiting there, or the
+// point was reached before (its step ran or was approved).
+export function canApprove(state: RunState, point: string): boolean {
+  return state.waiting === point || state.steps[point]?.status === "done" || state.reviews[point]?.status === "approved";
 }

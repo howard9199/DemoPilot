@@ -18,7 +18,7 @@ import { REPO_ROOT } from "../util/env.js";
 import { runOk } from "../util/proc.js";
 import { runAgent } from "../agents/runAgent.js";
 import { runAuto, WaitingForUser } from "../pipeline/auto.js";
-import { applyChange, ChangeError } from "../pipeline/changes.js";
+import { applyChange, canApprove, ChangeError, reopenReview, replanForBrief } from "../pipeline/changes.js";
 import { RunStateSchema, StateStore, type RunState } from "../pipeline/state.js";
 import { RUNS_DIR, defaultRunId } from "../pipeline/run.js";
 import { assemblyLayout } from "../tools/compose/scenes.js";
@@ -158,7 +158,7 @@ export async function getReview(id: string, point: string) {
     case "review-brief": {
       const brief = await readJsonOr(path.join(dir, "brief.json"), null);
       const assets = await readJsonOr<{ images: { id: string; path: string; source: string }[] } | null>(path.join(dir, "assets.json"), null);
-      return { ...base, brief, assets, preferences: st.preferences };
+      return { ...base, brief, assets, preferences: st.preferences, planned: await isPlanned(id) };
     }
     case "review-storyboard": {
       const style = await readJsonOr(path.join(dir, "style.json"), null);
@@ -222,12 +222,14 @@ const exists = (p: string) => fs.stat(p).then(() => true, () => false);
 
 // ---- changes ----
 
-async function applyChanges(id: string, point: string, changes: Change[], approve: boolean) {
+// "approve": the user approves this review point (with these edits).
+// "reopen": the user changed something on this page without approving; the
+// run comes back to this review point with fresh data.
+async function applyChanges(id: string, point: string, changes: Change[], mode: "approve" | "reopen") {
   const dir = runDirOf(id);
   const store = await StateStore.open(dir, () => {
     throw new ApiError(404, "run not found");
   });
-  if (approve) store.state.reviews[point] = { status: "approved", at: new Date().toISOString() };
   let storyboard = changes.length ? StoryboardSchema.parse(JSON.parse(await fs.readFile(path.join(dir, "storyboard.json"), "utf8"))) : null;
   const applied = [];
   for (const change of changes) {
@@ -250,7 +252,13 @@ async function applyChanges(id: string, point: string, changes: Change[], approv
     applied.push(entry);
   }
   if (storyboard) await fs.writeFile(path.join(dir, "storyboard.json"), JSON.stringify(storyboard, null, 2));
-  if (store.state.waiting === point && store.state.reviews[point]?.status === "approved") delete store.state.waiting;
+  // Decided after the changes, which may have reset this review point too.
+  if (mode === "approve") {
+    store.state.reviews[point] = { status: "approved", at: new Date().toISOString() };
+    if (store.state.waiting === point) delete store.state.waiting;
+  } else {
+    store.state = reopenReview(store.state, point);
+  }
   await store.save();
   return applied;
 }
@@ -265,23 +273,36 @@ export async function approve(id: string, point: string, body: unknown) {
   if (!(REVIEW_POINTS as readonly string[]).includes(point)) throw new ApiError(404, `unknown review point ${point}`);
   assertIdle(id);
   const b = ApproveSchema.parse(body ?? {});
+  const before = await readState(id);
+  if (!canApprove(before, point)) {
+    throw new ApiError(409, `the run has not reached ${point} yet; it is ${before.waiting ? `waiting at ${before.waiting}` : "still working"}`);
+  }
+  const changes = [...b.changes];
   if (b.preferences) {
+    // New brief choices after the storyboard exists mean planning again.
+    const replan = point === "review-brief" ? replanForBrief(before.preferences, b.preferences, await isPlanned(id)) : null;
+    if (replan) changes.unshift(replan);
     const store = await StateStore.open(runDirOf(id), () => StateStore.fresh(id, "", "auto"));
     store.state.preferences = { ...store.state.preferences, ...b.preferences };
     await store.save();
   }
-  const applied = await applyChanges(id, point, b.changes, true);
-  const st = await readState(id);
-  start(id, st.fixtureDir);
+  const applied = await applyChanges(id, point, changes, "approve");
+  start(id, before.fixtureDir);
   return { applied };
 }
 
-// Direct edits without approving: the run redoes what changed and comes back
-// to the same review point with fresh data.
+// The Director has written a storyboard for this run.
+async function isPlanned(id: string): Promise<boolean> {
+  const st = await readState(id);
+  return st.steps.direct?.status === "done" || (await exists(path.join(runDirOf(id), "storyboard.json")));
+}
+
+// Direct edits (or an image upload) without approving: the run redoes what
+// changed and comes back to this review point with fresh data.
 export async function edit(id: string, point: string, body: unknown) {
   assertIdle(id);
   const b = ApproveSchema.parse(body ?? {});
-  const applied = await applyChanges(id, point, b.changes, false);
+  const applied = await applyChanges(id, point, b.changes, "reopen");
   const st = await readState(id);
   start(id, st.fixtureDir);
   return { applied };
@@ -323,7 +344,7 @@ export async function feedback(id: string, body: unknown) {
     maxBudgetUsd: 2,
     effort: "medium",
   });
-  const applied = await applyChanges(id, b.point, r.output.changes, false);
+  const applied = await applyChanges(id, b.point, r.output.changes, "reopen");
   start(id, st.fixtureDir);
   return { summary: r.output.summary, applied, costUsd: r.costUsd };
 }
