@@ -2,6 +2,7 @@
 // Analyst -> Deployer -> Director -> Motion Designer -> Operator (+ Reviewer)
 // -> M3 production. Every agent step is bracketed by a source snapshot
 // comparison; the project folder must not change.
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -133,7 +134,30 @@ export function directorSchemaFor(targetS: number) {
   });
 }
 
-const ReviewerOutputSchema = ReviewResultSchema.omit({ stage: true, sceneId: true });
+// The Reviewer cites the rule each issue breaks: an acceptance criterion (A1,
+// A2, ...) or a checklist item (C1 ... C15). Only blockers that cite a rule fail
+// a review, so a review cannot invent a new standard each time.
+export const ReviewerOutputSchema = z.object({
+  issues: z.array(z.object({ rule: z.string(), severity: z.enum(["blocker", "minor"]), text: z.string().min(1) })),
+  checked: z.array(z.string()),
+});
+export const CHECKLIST_ITEMS = 15;
+
+export function reviewVerdict(out: z.infer<typeof ReviewerOutputSchema>, acceptanceCount: number): { pass: boolean; issues: string[]; minor: string[]; checked: string[] } {
+  const valid = (rule: string) => {
+    const m = rule.trim().toUpperCase().match(/^([AC])(\d+)$/);
+    if (!m) return false;
+    const n = Number(m[2]);
+    return n >= 1 && n <= (m[1] === "A" ? acceptanceCount : CHECKLIST_ITEMS);
+  };
+  const issues: string[] = [];
+  const minor: string[] = [];
+  for (const i of out.issues) {
+    if (i.severity === "blocker" && valid(i.rule)) issues.push(`${i.text} (${i.rule.trim().toUpperCase()})`);
+    else minor.push(valid(i.rule) ? `${i.text} (${i.rule.trim().toUpperCase()})` : i.text);
+  }
+  return { pass: issues.length === 0, issues, minor, checked: out.checked };
+}
 
 export const OperatorOutputSchema = z.object({
   script: ActionScriptSchema,
@@ -414,18 +438,38 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
 
   // ---- Reviewer (second check layer) ----
   let reviewCount = 0;
+  // Verdicts are cached by everything the Reviewer sees: the same clip with the
+  // same criteria is never reviewed twice (on a retry or after re-assembly).
+  const reviewerDefinition = await hashTree(path.join(REPO_ROOT, "agents", "reviewer"));
   const review = async (req: ReviewRequest): Promise<ReviewResult> => {
+    const acceptance = req.scene?.acceptance ?? [];
+    const sceneText = req.scene ? { narration: req.scene.narration, onScreenText: req.scene.onScreenText, steps: req.scene.steps } : null;
+    const changesNote = userChangesNote(req.scene?.id);
+    const key = crypto
+      .createHash("sha256")
+      .update(JSON.stringify({ stage: req.stage, sceneText, acceptance, checks: req.checks?.items, notes: req.notes, changesNote, reviewerDefinition }))
+      .update(JSON.stringify(await Promise.all(req.images.map(async (i) => [i.label, await hashFile(i.path)]))))
+      .update(JSON.stringify(await Promise.all(Object.entries(req.videos ?? {}).map(async ([k, f]) => [k, await hashFile(f)]))))
+      .digest("hex")
+      .slice(0, 32);
+    const cacheFile = path.join(runDir, "review-cache", `${key}.json`);
+    const cached = (await readJson(cacheFile).catch(() => null)) as ReviewResult | null;
+    if (cached) {
+      await log(`  reviewer (${req.stage}${req.scene ? " " + req.scene.id : ""}): ${cached.pass ? "pass" : "fail"} (same as an earlier review of the same input)`);
+      return { ...cached, stage: req.stage, sceneId: req.scene?.id };
+    }
     const dirs = [...new Set(req.images.map((i) => path.dirname(i.path)))];
     const outDir = path.join(runDir, "review-frames", `${req.stage}-${req.scene?.id ?? "all"}-${++reviewCount}`);
     const r = await runAgent({
       name: "reviewer",
       task: [
         `Review stage: ${req.stage}${req.scene ? ` — scene ${req.scene.id} (${req.scene.type})` : " — the whole rough cut"}.`,
-        req.scene ? `Scene:\n${JSON.stringify({ narration: req.scene.narration, onScreenText: req.scene.onScreenText, steps: req.scene.steps, acceptance: req.scene.acceptance }, null, 2)}` : "",
+        sceneText ? `Scene:\n${JSON.stringify(sceneText, null, 2)}` : "",
+        acceptance.length ? `Acceptance criteria (cite them as A1, A2, ...):\n${acceptance.map((a, i) => `A${i + 1}. ${a}`).join("\n")}` : "",
         req.checks ? `Programmatic checks (already passed):\n${req.checks.items.map((i) => `- ${i.name} = ${i.value} (${i.threshold})`).join("\n")}` : "",
         `Images to look at (open each with Read):\n${req.images.map((i) => `- ${i.path} — ${i.label}`).join("\n")}`,
         req.notes ?? "",
-        userChangesNote(req.scene?.id),
+        changesNote,
       ]
         .filter(Boolean)
         .join("\n\n"),
@@ -439,8 +483,11 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
       maxBudgetUsd: 3,
       effort: "medium",
     });
-    await log(`  reviewer (${req.stage}${req.scene ? " " + req.scene.id : ""}): ${r.output.pass ? "pass" : "fail"}, $${r.costUsd.toFixed(2)}`);
-    return { stage: req.stage, sceneId: req.scene?.id, ...r.output };
+    const verdict = reviewVerdict(r.output, acceptance.length);
+    await log(`  reviewer (${req.stage}${req.scene ? " " + req.scene.id : ""}): ${verdict.pass ? "pass" : "fail"}${verdict.minor.length ? `, ${verdict.minor.length} minor note(s)` : ""}, $${r.costUsd.toFixed(2)}`);
+    const result: ReviewResult = { stage: req.stage, sceneId: req.scene?.id, ...verdict };
+    await writeJson(cacheFile, result);
+    return result;
   };
 
   // ---- Motion Designer ----
@@ -750,6 +797,22 @@ export async function moveScriptOrigins(scenesDir: string, from: string, to: str
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "app";
+
+const hashFile = async (f: string) => crypto.createHash("sha256").update(await fs.readFile(f)).digest("hex");
+
+// Hash of every file under a directory (an agent's prompt and skills).
+async function hashTree(dir: string): Promise<string> {
+  const h = crypto.createHash("sha256");
+  const walk = async (d: string) => {
+    for (const e of (await fs.readdir(d, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) await walk(p);
+      else h.update(path.relative(dir, p)).update(await fs.readFile(p));
+    }
+  };
+  await walk(dir);
+  return h.digest("hex").slice(0, 16);
+}
 
 async function waitHealthy(url: string, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;

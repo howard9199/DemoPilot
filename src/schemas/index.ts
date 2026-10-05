@@ -285,8 +285,10 @@ export const ReviewResultSchema = z.object({
   stage: z.enum(["rehearsal", "scene", "roughcut"]),
   sceneId: z.string().optional(),
   pass: z.boolean(),
-  issues: z.array(z.string()),
+  issues: z.array(z.string()), // blockers: the reason for a fail
   checked: z.array(z.string()),
+  // Things that could be better but do not fail the review (shown to the user).
+  minor: z.array(z.string()).default([]),
 });
 export type ReviewResult = z.infer<typeof ReviewResultSchema>;
 

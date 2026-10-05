@@ -87,3 +87,28 @@ describe("recording reliability", async () => {
     ]);
   });
 });
+
+describe("review verdicts", async () => {
+  const { reviewVerdict } = await import("../src/pipeline/auto.js");
+  it("fails only on blockers that cite a rule", () => {
+    const v = reviewVerdict(
+      {
+        issues: [
+          { rule: "A2", severity: "blocker", text: "The chart is missing." },
+          { rule: "c8", severity: "blocker", text: "[s03] The super is unreadable." },
+          { rule: "", severity: "blocker", text: "I would prefer a bigger logo." },
+          { rule: "A9", severity: "blocker", text: "Cites a criterion that does not exist." },
+          { rule: "C13", severity: "minor", text: "The result could stay a bit longer." },
+        ],
+        checked: ["A1 ok"],
+      },
+      3,
+    );
+    expect(v.pass).toBe(false);
+    expect(v.issues).toEqual(["The chart is missing. (A2)", "[s03] The super is unreadable. (C8)"]);
+    expect(v.minor).toEqual(["I would prefer a bigger logo.", "Cites a criterion that does not exist.", "The result could stay a bit longer. (C13)"]);
+  });
+  it("passes with only minor notes", () => {
+    expect(reviewVerdict({ issues: [{ rule: "C15", severity: "minor", text: "x" }], checked: [] }, 0).pass).toBe(true);
+  });
+});
