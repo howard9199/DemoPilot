@@ -3,14 +3,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { SceneStatusSchema } from "../schemas/index.js";
+import { ChangeSchema, PreferencesSchema, SceneStatusSchema } from "../schemas/index.js";
 
 // Steps shared by every pipeline: producing the video from a storyboard and action scripts.
 export const PRODUCE_STEPS = ["narration", "record", "subtitles", "draft", "measure", "final"] as const;
 // M1: hand-written fixture.
 export const STEP_NAMES = ["preflight", "load", ...PRODUCE_STEPS] as const;
 // M2: agents plan the video for a project folder.
-export const AUTO_STEP_NAMES = ["preflight", "snapshot", "analyze", "deploy", "direct", "style", "rehearse", "narration", "record", "scenes", "subtitles", "draft", "measure", "final"] as const;
+// M3/M4: agents plan the video; review-* steps are the five user review points
+// (auto-approved outside the website).
+export const AUTO_STEP_NAMES = [
+  "preflight", "snapshot", "analyze", "review-brief", "deploy", "direct", "style", "review-storyboard",
+  "rehearse", "review-rehearsal", "narration", "record", "scenes", "subtitles", "draft", "measure",
+  "review-roughcut", "final", "review-final",
+] as const;
 export type StepName = (typeof STEP_NAMES)[number] | (typeof AUTO_STEP_NAMES)[number];
 
 const StepStateSchema = z.object({
@@ -30,6 +36,10 @@ const SceneStateSchema = z.object({
   // M3: last clip that passed both check layers (render cache key).
   approvedClip: z.string().optional(),
   attempts: z.number().int().optional(),
+  // M4: requests from user changes, consumed by the next pipeline run.
+  motionRequest: z.string().optional(), // for the Motion Designer (this scene only)
+  operatorRequest: z.string().optional(), // for the Operator (fix the script, re-record)
+  prevNarrationMs: z.number().optional(), // narration length before a narration edit
 });
 
 export const RunStateSchema = z.object({
@@ -42,6 +52,17 @@ export const RunStateSchema = z.object({
   steps: z.record(z.string(), StepStateSchema),
   scenes: z.record(z.string(), SceneStateSchema),
   outputs: z.record(z.string(), z.string()).default({}),
+  // M4
+  reviews: z.record(z.string(), z.object({ status: z.enum(["pending", "approved"]), at: z.string().optional() })).default({}),
+  waiting: z.string().optional(),
+  pendingChanges: z.array(z.object({ point: z.string(), change: ChangeSchema, at: z.string() })).default([]),
+  changeLog: z
+    .array(z.object({ point: z.string(), change: ChangeSchema, at: z.string(), affectedScenes: z.array(z.string()), resetSteps: z.array(z.string()) }))
+    .default([]),
+  preferences: PreferencesSchema.default({}),
+  styleRequest: z.string().optional(),
+  replanRequest: z.string().optional(),
+  interactive: z.boolean().default(false),
 });
 export type RunState = z.infer<typeof RunStateSchema>;
 export type SceneState = z.infer<typeof SceneStateSchema>;
@@ -82,6 +103,11 @@ export class StateStore {
       steps: Object.fromEntries(steps.map((n) => [n, { status: "pending" as const, attempts: 0 }])),
       scenes: {},
       outputs: {},
+      reviews: {},
+      pendingChanges: [],
+      changeLog: [],
+      preferences: {},
+      interactive: false,
     };
   }
 

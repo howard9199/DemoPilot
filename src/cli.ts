@@ -1,6 +1,7 @@
 // DemoPilot command line.
 //   demopilot run <fixture-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>]
 //   demopilot auto <project-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>] [--duration <s>]
+//   demopilot serve [--port 4317]
 //   demopilot preflight
 //   demopilot verify <run-id>...
 import { parseArgs } from "node:util";
@@ -8,10 +9,12 @@ import { runPipeline, StopRequested } from "./pipeline/run.js";
 import { runAuto } from "./pipeline/auto.js";
 import { preflight } from "./tools/preflight/index.js";
 import { sceneSpread, verifyRun } from "./tools/measure/verifyRuns.js";
+import { serve } from "./server/index.js";
 
 const USAGE = `Usage:
   demopilot run <fixture-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>]
   demopilot auto <project-dir> [--run-id <id>] [--stop-after <step>[:<scene>]] [--export <dir>] [--duration <s>]
+  demopilot serve [--port <port>]
   demopilot preflight
   demopilot verify <run-id>...`;
 
@@ -21,6 +24,11 @@ async function main() {
     const r = await preflight();
     for (const i of r.items) console.log(`${i.pass ? "ok  " : "FAIL"} ${i.name}${i.detail ? ` (${i.detail})` : ""}${i.pass ? "" : `\n     fix: ${i.fix}`}`);
     process.exit(r.pass ? 0 : 1);
+  }
+  if (cmd === "serve") {
+    const { values } = parseArgs({ args: rest, options: { port: { type: "string" } } });
+    serve(values.port ? Number(values.port) : 4317);
+    return;
   }
   if (cmd === "verify") {
     if (rest.length === 0) throw new Error(USAGE);

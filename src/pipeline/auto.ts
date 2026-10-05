@@ -34,14 +34,16 @@ import { rehearseActionScript } from "../tools/rehearse/index.js";
 import { httpCheck, readSecrets } from "../tools/shell/index.js";
 import { diffSource, restoreSource, snapshotSource, type SourceSnapshot } from "../tools/guard/source.js";
 import { StateStore } from "./state.js";
-import { exportFinal, makeRunContext, readJson, StopRequested, type RunContext } from "./produce.js";
+import { exportFinal, makeRunContext, readJson, StopRequested, WaitingForUser, type RunContext } from "./produce.js";
 import { produceVideoM3, type ReviewRequest } from "./produce3.js";
 import { renderSceneStills, type SceneInput } from "../tools/compose/scenes.js";
 import { defaultRunId, RUNS_DIR, runPreflight } from "./run.js";
 
-export { StopRequested };
+export { StopRequested, WaitingForUser };
 
 export type AutoOptions = {
+  // true when driven by the website: review points pause the run until approved.
+  interactive?: boolean;
   projectDir: string;
   runId?: string;
   stopAfter?: string;
@@ -136,7 +138,37 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   const { step, log, scenesDir } = ctx;
   const agentLogs = path.join(runDir, "agents");
   const storageStatePath = path.join(runDir, "auth", "storage-state.json");
-  const targetDurationS = opts.targetDurationS ?? 45;
+  if (opts.interactive !== undefined && store.state.interactive !== opts.interactive) {
+    store.state.interactive = opts.interactive;
+    await store.save();
+  }
+  if (opts.targetDurationS && !store.state.preferences.targetDurationS) {
+    store.state.preferences.targetDurationS = opts.targetDurationS;
+    await store.save();
+  }
+  const targetDurationS = () => store.state.preferences.targetDurationS ?? 45;
+
+  // A user review point: auto-approved outside the website; otherwise the run
+  // pauses here (after preparing what the page shows) until the user approves.
+  const gate = (point: string, prepare?: () => Promise<void>) =>
+    step(point as never, async () => {
+      if (!store.state.interactive) {
+        store.state.reviews[point] = { status: "approved", at: new Date().toISOString() };
+        await store.save();
+        return;
+      }
+      if (store.state.reviews[point]?.status === "approved") {
+        delete store.state.waiting;
+        await store.save();
+        return;
+      }
+      if (prepare) await prepare();
+      store.state.reviews[point] = { status: "pending" };
+      store.state.waiting = point;
+      await store.save();
+      await log(`  waiting for the user at ${point}`);
+      throw new WaitingForUser(point);
+    });
   await log(`auto run ${runId} for ${projectDir}`);
 
   await step("preflight", async () => {
@@ -166,7 +198,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     guarded("analyze", async () => {
       const r = await runAgent({
         name: "analyst",
-        task: `Analyze the project in this folder: ${projectDir}\n\nProduce the project brief and asset list for a ${targetDurationS}-second English demo video of its web UI.`,
+        task: `Analyze the project in this folder: ${projectDir}\n\nProduce the project brief and asset list for a ${targetDurationS()}-second English demo video of its web UI.`,
         outputSchema: AnalystOutputSchema,
         builtinTools: ["Read", "Glob", "Grep"],
         mcpServers: { project: projectServer(projectDir) },
@@ -182,6 +214,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     }),
   );
   const brief = parseOrThrow(ProjectBriefSchema, await readJson(path.join(runDir, "brief.json")), "brief.json") as ProjectBrief;
+  await gate("review-brief");
   const assets = parseOrThrow(AssetListSchema, await readJson(path.join(runDir, "assets.json")), "assets.json") as AssetList;
 
   await step("deploy", () =>
@@ -237,6 +270,20 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     if (!h.ok) throw new Error(`the deployed app at ${deployment.url} is not reachable; re-run the deploy step (delete it from state.json) or start it again`);
   }
 
+  // The user's choices from the brief review point, and a re-plan request.
+  const preferenceText = () => {
+    const p = store.state.preferences;
+    const parts: string[] = [];
+    if (p.featureIds?.length) {
+      const names = brief.features.filter((f) => p.featureIds!.includes(f.id)).map((f) => `${f.id} (${f.title})`);
+      parts.push(`The user chose these features to demo, show them and only them in the screen scenes: ${names.join(", ")}.`);
+    }
+    if (p.audience) parts.push(`Target audience: ${p.audience}. Write for them.`);
+    if (p.notes) parts.push(`User notes: ${p.notes}`);
+    if (store.state.replanRequest) parts.push(`The user asked for a new plan: ${store.state.replanRequest}`);
+    return parts.join("\n");
+  };
+
   await step("direct", () =>
     guarded("direct", async () => {
       const session = new BrowserSession(path.join(runDir, "work", "director", "shots"), { storageStatePath: loginState });
@@ -244,7 +291,8 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         const r = await runAgent({
           name: "director",
           task: [
-            `Plan a ${targetDurationS}-second English demo video (targetDurationS = ${targetDurationS}).`,
+            `Plan a ${targetDurationS()}-second English demo video (targetDurationS = ${targetDurationS()}).`,
+            preferenceText(),
             `The app is running at ${deployment.url}${loginState ? " and the browser is already logged in" : ""}. Explore it with the browser tools before you plan.`,
             `Project brief:\n${JSON.stringify(brief, null, 2)}`,
             `Asset list:\n${JSON.stringify(assets, null, 2)}`,
@@ -260,6 +308,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         const used = (await toolsUsed(r.transcriptPath)).filter((t) => BROWSER_TOOL_NAMES.test(t));
         await log(`  director: ${r.output.scenes.length} scenes, ${used.length} browser actions while exploring, $${r.costUsd.toFixed(2)}, ${r.turns} turns`);
         if (used.length === 0) throw new Error("the Director did not explore the product before writing the storyboard");
+        delete store.state.replanRequest;
         // M2 has no review UI: the plan is approved automatically.
         const sb: Storyboard = { ...r.output, scenes: r.output.scenes.map((s) => ({ ...s, status: "approved" as const })) };
         await writeJson(path.join(runDir, "storyboard.json"), sb);
@@ -279,9 +328,18 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   // Asset id -> absolute image path inside the project (read only).
   const images: Record<string, string> = {};
   for (const im of assets.images) {
-    const abs = path.resolve(projectDir, im.path);
-    if (abs.startsWith(projectDir + path.sep) && (await fs.stat(abs).then((x) => x.isFile(), () => false))) images[im.id] = abs;
+    // Project images are relative to the project; user uploads live in the run's uploads/.
+    const abs = im.source === "user" ? path.resolve(runDir, im.path) : path.resolve(projectDir, im.path);
+    const allowed = im.source === "user" ? abs.startsWith(path.join(runDir, "uploads") + path.sep) : abs.startsWith(projectDir + path.sep);
+    if (allowed && (await fs.stat(abs).then((x) => x.isFile(), () => false))) images[im.id] = abs;
   }
+
+  // User edits win over the Director's acceptance criteria that quote old content.
+  const userChangesNote = (sceneId?: string) => {
+    const changes = store.state.changeLog.filter((c) => !sceneId || c.affectedScenes.includes(sceneId) || !("sceneId" in c.change));
+    if (!changes.length) return "";
+    return `The user changed this ${sceneId ? "scene" : "video"} on purpose:\n${changes.map((c) => `- ${JSON.stringify(c.change)}`).join("\n")}\nWhere an acceptance criterion quotes the old text or content, judge it against the user's change instead.`;
+  };
 
   // ---- Reviewer (second check layer) ----
   let reviewCount = 0;
@@ -296,6 +354,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         req.checks ? `Programmatic checks (already passed):\n${req.checks.items.map((i) => `- ${i.name} = ${i.value} (${i.threshold})`).join("\n")}` : "",
         `Images to look at (open each with Read):\n${req.images.map((i) => `- ${i.path} — ${i.label}`).join("\n")}`,
         req.notes ?? "",
+        userChangesNote(req.scene?.id),
       ]
         .filter(Boolean)
         .join("\n\n"),
@@ -358,9 +417,13 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
   await step("style", () =>
     guarded("style", async () => {
       const shots = (await fs.readdir(path.join(runDir, "work", "director", "shots")).catch(() => [] as string[])).sort().slice(-4);
+      const previous = await readJson(path.join(runDir, "style.json")).catch(() => null);
       const out = await designMotion(
         [
           "Design the visual style and the motion spec of every scene for this demo video.",
+          store.state.styleRequest
+            ? `The user asked for this change to the visual style: ${store.state.styleRequest}\nPrevious style:\n${JSON.stringify(previous, null, 2)}\nKeep what the user did not ask to change.`
+            : "",
           `Storyboard:\n${JSON.stringify(storyboard, null, 2)}`,
           `Asset list (brand colors, fonts, images; image files are under ${projectDir}):\n${JSON.stringify(assets, null, 2)}`,
           `Product screenshots: ${shots.map((f) => path.join(runDir, "work", "director", "shots", f)).join(", ") || "none"}`,
@@ -368,8 +431,26 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
       );
       await writeJson(path.join(runDir, "style.json"), out.style);
       for (const s of ordered) await writeJson(path.join(scenesDir, s.id, "motion.json"), out.motions[s.id]);
+      delete store.state.styleRequest;
+      await store.save();
     }),
   );
+
+  // Previews of the non-screen scenes (style samples for the storyboard page,
+  // tiles for the rehearsal contact sheet).
+  const renderPreviews = async (dir: string) => {
+    const st = parseOrThrow(VisualStyleSchema, await readJson(path.join(runDir, "style.json")), "style.json") as VisualStyle;
+    const items = [];
+    for (const s of ordered.filter((x) => x.type !== "screen")) {
+      const m = parseOrThrow(MotionSpecSchema, await readJson(path.join(scenesDir, s.id, "motion.json")), `${s.id}/motion.json`);
+      const durationMs = ("durationS" in m ? m.durationS : 3) * 1000;
+      items.push({ input: { scene: s, motion: m, durationMs, images } as SceneInput, frames: [Math.round(durationMs * 0.03 * (s.type === "transition" ? 0.5 : 0.7))], outPrefix: path.join(dir, s.id) });
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+    const files = await renderSceneStills(items, st, runDir);
+    await writeJson(path.join(dir, "previews.json"), Object.fromEntries(items.map((it, i) => [it.input.scene.id, files[i]])));
+  };
+  await gate("review-storyboard", () => renderPreviews(path.join(runDir, "review", "storyboard")));
   const style = parseOrThrow(VisualStyleSchema, await readJson(path.join(runDir, "style.json")), "style.json") as VisualStyle;
 
   const reviseMotion = async (scene: Scene, issues: string[], current: MotionSpec): Promise<MotionSpec> => {
@@ -429,7 +510,8 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
           await log(`  ${scene.id}: already rehearsed`);
           continue;
         }
-        let extra = "";
+        // A user change to this scene's steps may come with a note for the Operator.
+        let extra = st.operatorRequest ? `The user asked for this: ${st.operatorRequest}` : "";
         let accepted: ActionScript | null = null;
         for (let attempt = 1; attempt <= 3 && !accepted; attempt++) {
           const script = await operate(scene, extra);
@@ -479,11 +561,30 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
           throw new Error(`scene ${scene.id}: no accepted action script after 3 Operator attempts`);
         }
         st.status = "rehearsed";
+        delete st.operatorRequest;
         await store.save();
         ctx.checkpoint(`rehearse:${scene.id}`);
       }
     }),
   );
+
+  await gate("review-rehearsal", async () => {
+    // One contact sheet for every scene: the final rehearsal screenshot of screen
+    // scenes, a preview frame of the others.
+    const dir = path.join(runDir, "review", "rehearsal");
+    await renderPreviews(dir);
+    const previews = (await readJson(path.join(dir, "previews.json"))) as Record<string, string>;
+    const tiles: { path: string; label: string }[] = [];
+    for (const s of ordered) {
+      if (s.type === "screen") {
+        const reh = (await readJson(path.join(scenesDir, s.id, "rehearsal.json")).catch(() => null)) as { finalScreenshot?: string } | null;
+        if (reh?.finalScreenshot) tiles.push({ path: reh.finalScreenshot, label: s.id });
+      } else if (previews[s.id]) tiles.push({ path: previews[s.id], label: s.id });
+    }
+    const { contactSheet } = await import("../tools/review/frames.js");
+    await contactSheet(tiles, path.join(dir, "contact-sheet.png"), 4);
+    await writeJson(path.join(dir, "contact-sheet.json"), tiles.map((t) => t.label));
+  });
 
   const { finalPath } = await produceVideoM3(
     ctx,
@@ -495,6 +596,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
       },
       reviseMotion,
       review,
+      gate: (point) => gate(point),
     },
   );
   await checkSource(ctx, snapshot, "end of run");

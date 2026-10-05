@@ -21,6 +21,12 @@ import { measure, type SceneTiming } from "../tools/measure/index.js";
 import { StateStore, type StepName } from "./state.js";
 
 export class StopRequested extends Error {}
+// Thrown when an interactive run reaches a review point the user has not approved yet.
+export class WaitingForUser extends Error {
+  constructor(public readonly point: string) {
+    super(`waiting for the user at ${point}`);
+  }
+}
 
 export async function readJson(file: string): Promise<unknown> {
   return JSON.parse(await fs.readFile(file, "utf8"));
@@ -55,7 +61,7 @@ export function makeRunContext(runDir: string, store: StateStore, stopAfter?: st
     try {
       await fn();
     } catch (e) {
-      if (e instanceof StopRequested) {
+      if (e instanceof StopRequested || e instanceof WaitingForUser) {
         // An interruption inside a step leaves the step pending (not failed).
         store.step(name).status = "pending";
         await store.save();

@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { applyChange, ChangeError, needsRerecord } from "../src/pipeline/changes.js";
+import { StateStore, type RunState } from "../src/pipeline/state.js";
+import type { Storyboard } from "../src/schemas/index.js";
+
+const sb: Storyboard = {
+  language: "en",
+  targetDurationS: 40,
+  resolution: { width: 1920, height: 1080 },
+  scenes: [
+    { id: "s01", order: 1, type: "title", narration: "Meet Jotter.", narrationWordLimit: 9, onScreenText: "Jotter", acceptance: ["logo"], estimatedDurationS: 4, status: "approved" },
+    { id: "s02", order: 2, type: "screen", narration: "Write a note and add it.", narrationWordLimit: 28, steps: ["Type a note"], acceptance: ["note"], estimatedDurationS: 12, status: "approved" },
+    { id: "s03", order: 3, type: "transition", narration: "", narrationWordLimit: 3, onScreenText: "Pin it", acceptance: ["text"], estimatedDurationS: 1.5, status: "approved" },
+    { id: "s04", order: 4, type: "screen", narration: "Pin what matters.", narrationWordLimit: 28, steps: ["Click Pin"], acceptance: ["pinned"], estimatedDurationS: 12, status: "approved" },
+  ],
+};
+
+// A run that finished everything.
+function doneState(): RunState {
+  const st = StateStore.fresh("r", "/p", "auto");
+  for (const k of Object.keys(st.steps)) st.steps[k] = { status: "done", attempts: 1 };
+  for (const s of sb.scenes) {
+    st.scenes[s.id] = {
+      status: "composed",
+      narration: { durationMs: 3000, finishedAt: "t" },
+      approvedClip: `clip-${s.id}`,
+      ...(s.type === "screen" ? { recording: { durationMs: 12000, finishedAt: "t", attempts: 1 } } : {}),
+    };
+  }
+  for (const r of ["review-brief", "review-storyboard", "review-rehearsal", "review-roughcut", "review-final"]) st.reviews[r] = { status: "approved" };
+  return st;
+}
+const untouched = (before: RunState, after: RunState, ids: string[]) => {
+  for (const id of ids) expect(after.scenes[id]).toEqual(before.scenes[id]);
+};
+
+describe("redo scope of changes", () => {
+  it("narration: only that scene's TTS, from the narration step on", () => {
+    const before = doneState();
+    const r = applyChange(before, sb, { type: "narration", sceneId: "s02", text: "Write a note, then add it to the top." });
+    expect(r.affectedScenes).toEqual(["s02"]);
+    expect(r.state.scenes.s02.narration).toBeUndefined();
+    expect(r.state.scenes.s02.prevNarrationMs).toBe(3000);
+    expect(r.state.scenes.s02.recording).toBeDefined(); // re-record decided after TTS
+    expect(r.deleteFiles).toContain("scenes/s02/narration.mp3");
+    expect(r.state.steps.record.status).toBe("pending");
+    expect(r.state.steps.rehearse.status).toBe("done");
+    expect(r.state.reviews["review-roughcut"].status).toBe("pending");
+    expect(r.state.reviews["review-storyboard"].status).toBe("approved");
+    untouched(before, r.state, ["s01", "s03", "s04"]);
+  });
+  it("narration over the word limit is rejected", () => {
+    expect(() => applyChange(doneState(), sb, { type: "narration", sceneId: "s01", text: "one two three four five six seven eight nine ten" })).toThrow(ChangeError);
+  });
+  it("on-screen text: only that scene's animation", () => {
+    const before = doneState();
+    const r = applyChange(before, sb, { type: "onScreenText", sceneId: "s03", text: "Pin what matters" });
+    expect(r.storyboard.scenes[2].onScreenText).toBe("Pin what matters");
+    expect(r.state.scenes.s03.motionRequest).toContain("Pin what matters");
+    expect(r.state.scenes.s03.narration).toBeDefined();
+    expect(r.state.steps.narration.status).toBe("done");
+    expect(r.state.steps.record.status).toBe("done");
+    expect(r.state.steps.scenes.status).toBe("pending");
+    untouched(before, r.state, ["s01", "s02", "s04"]);
+  });
+  it("steps: re-rehearse and re-record only that scene, keep its narration", () => {
+    const before = doneState();
+    const r = applyChange(before, sb, { type: "steps", sceneId: "s04", steps: ["Click Pin on the Dentist note"] });
+    expect(r.state.scenes.s04.status).toBe("approved");
+    expect(r.state.scenes.s04.recording).toBeUndefined();
+    expect(r.state.scenes.s04.narration).toBeDefined();
+    expect(r.state.steps.rehearse.status).toBe("pending");
+    expect(r.state.reviews["review-rehearsal"].status).toBe("pending");
+    untouched(before, r.state, ["s01", "s02", "s03"]);
+  });
+  it("rerecord: only that recording", () => {
+    const before = doneState();
+    const r = applyChange(before, sb, { type: "rerecord", sceneId: "s02", instructions: "Wait for the note to appear" });
+    expect(r.state.scenes.s02.recording).toBeUndefined();
+    expect(r.state.scenes.s02.operatorRequest).toContain("Wait");
+    expect(r.state.steps.rehearse.status).toBe("done");
+    expect(r.state.steps.narration.status).toBe("done");
+    untouched(before, r.state, ["s01", "s03", "s04"]);
+    expect(() => applyChange(before, sb, { type: "rerecord", sceneId: "s01", instructions: "x" })).toThrow(ChangeError);
+  });
+  it("rerecord before anything was recorded: rehearse that scene again", () => {
+    const before = doneState();
+    delete before.scenes.s02.recording;
+    before.scenes.s02.status = "rehearsed";
+    const r = applyChange(before, sb, { type: "rerecord", sceneId: "s02", instructions: "Scroll to the chart" });
+    expect(r.state.scenes.s02.status).toBe("approved");
+    expect(r.state.steps.rehearse.status).toBe("pending");
+    untouched(before, r.state, ["s01", "s03", "s04"]);
+  });
+  it("style: every clip again, but no narration or recording", () => {
+    const r = applyChange(doneState(), sb, { type: "style", instructions: "Use a lighter background" });
+    expect(r.state.styleRequest).toBe("Use a lighter background");
+    for (const s of sb.scenes) {
+      expect(r.state.scenes[s.id].approvedClip).toBeUndefined();
+      expect(r.state.scenes[s.id].narration).toBeDefined();
+    }
+    expect(r.state.scenes.s02.recording).toBeDefined();
+    expect(r.state.steps.style.status).toBe("pending");
+  });
+  it("order and remove: only re-assemble", () => {
+    const before = doneState();
+    const r = applyChange(before, sb, { type: "order", sceneIds: ["s01", "s04", "s03", "s02"] });
+    expect(r.storyboard.scenes.find((s) => s.id === "s04")!.order).toBe(2);
+    expect(r.state.steps.scenes.status).toBe("done");
+    expect(r.state.steps.subtitles.status).toBe("pending");
+    untouched(before, r.state, ["s01", "s02", "s03", "s04"]);
+    expect(() => applyChange(before, sb, { type: "order", sceneIds: ["s01", "s02"] })).toThrow(ChangeError);
+    const rm = applyChange(before, sb, { type: "remove", sceneId: "s03" });
+    expect(rm.storyboard.scenes.map((s) => [s.id, s.order])).toEqual([["s01", 1], ["s02", 2], ["s04", 3]]);
+    expect(rm.state.steps.scenes.status).toBe("done");
+  });
+  it("replan: start again from the storyboard, keep the deployment", () => {
+    const r = applyChange(doneState(), sb, { type: "replan", instructions: "Focus on search" });
+    expect(r.state.steps.deploy.status).toBe("done");
+    expect(r.state.steps.direct.status).toBe("pending");
+    expect(r.state.scenes).toEqual({});
+  });
+  it("does not modify its inputs", () => {
+    const before = doneState();
+    const copy = JSON.parse(JSON.stringify(before));
+    applyChange(before, sb, { type: "style", instructions: "x" });
+    expect(before).toEqual(copy);
+  });
+});
+
+describe("re-record after a narration edit", () => {
+  it("re-records when the narration no longer fits or changed a lot", () => {
+    expect(needsRerecord(10000, 10500, 12000)).toBe(false);
+    expect(needsRerecord(10000, 11800, 12000)).toBe(true); // + 0.5 s tail no longer fits
+    expect(needsRerecord(10000, 7000, 12000)).toBe(true); // 30% shorter
+    expect(needsRerecord(undefined, 5000, undefined)).toBe(false);
+  });
+});

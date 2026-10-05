@@ -28,6 +28,7 @@ import { measure, type SceneTiming } from "../tools/measure/index.js";
 import { checkMotionScene, checkScreenScene } from "../tools/measure/sceneChecks.js";
 import { contactSheet, extractFrames, sampleTimes } from "../tools/review/frames.js";
 import { readJson, type RunContext } from "./produce.js";
+import { needsRerecord } from "./changes.js";
 
 // 1: Playwright's recorder (and CDP screencast) capture at CSS-pixel size even
 // with a higher device scale factor; a higher DPR only pads the video.
@@ -50,6 +51,8 @@ export type M3Hooks = {
   // Revise one non-screen scene's motion spec given reviewer issues.
   reviseMotion: (scene: Scene, issues: string[], current: MotionSpec) => Promise<MotionSpec>;
   review: (req: ReviewRequest) => Promise<ReviewResult>;
+  // M4: a user review point (pauses interactive runs until approved).
+  gate: (point: "review-roughcut" | "review-final") => Promise<void>;
 };
 
 export type M3Context = {
@@ -80,6 +83,13 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
       if (st.narration) continue;
       const r = await synthesizeNarration({ sceneId: s.id, text: s.narration, outDir: sceneDir(s.id) });
       st.narration = { durationMs: r.durationMs, finishedAt: new Date().toISOString() };
+      // After a narration edit, re-record a screen scene only if it no longer fits.
+      if (s.type === "screen" && st.recording && needsRerecord(st.prevNarrationMs, r.durationMs, st.recording.durationMs)) {
+        await log(`  ${s.id}: narration changed from ${st.prevNarrationMs} to ${r.durationMs} ms; the recording will be redone`);
+        delete st.recording;
+        delete st.approvedClip;
+      }
+      delete st.prevNarrationMs;
       await store.save();
       await log(`  ${s.id}: narration ${r.durationMs} ms, ${r.words.length} words`);
       checkpoint(`narration:${s.id}`);
@@ -93,6 +103,14 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     // Only problems the script can fix go to the Operator; recorder or
     // environment errors are simply retried.
     let scriptProblem = false;
+    if (st.operatorRequest) {
+      // A user change asked for a different take of this scene.
+      const fixed = await hooks.repairScript(s, `The user asked for this change: ${st.operatorRequest}`, await scriptOf(s));
+      await writeJson(path.join(sceneDir(s.id), "action-script.json"), fixed);
+      delete st.operatorRequest;
+      await store.save();
+      await log(`  ${s.id}: action script updated for the user's request`);
+    }
     for (let attempt = 1; attempt <= MAX_SCENE_ATTEMPTS; attempt++) {
       if (problem && scriptProblem) {
         const fixed = await hooks.repairScript(s, problem, await scriptOf(s));
@@ -212,6 +230,14 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
   // (at most MAX_SCENE_ATTEMPTS producer rounds).
   const processScene = async (s: Scene) => {
     const st = store.state.scenes[s.id];
+    if (st.motionRequest) {
+      // A user change asked for different on-screen content or motion.
+      const revised = await hooks.reviseMotion(s, [`User request: ${st.motionRequest}`], await motionOf(s));
+      await writeJson(path.join(sceneDir(s.id), "motion.json"), revised);
+      delete st.motionRequest;
+      await store.save();
+      await log(`  ${s.id}: motion spec updated for the user's request`);
+    }
     for (let attempt = 1; ; attempt++) {
       const input = await inputOf(s);
       const [clip] = await renderSceneClips([input], m.style, "draft", runDir);
@@ -367,6 +393,8 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     }
   });
 
+  await hooks.gate("review-roughcut");
+
   await step("final", async () => {
     await renderSceneClips(await Promise.all(scenes.map(inputOf)), m.style, "final", runDir);
     const cues = JSON.parse(await fs.readFile(cuesPath, "utf8")) as Cue[];
@@ -379,5 +407,6 @@ export async function produceVideoM3(ctx: RunContext, m: M3Context, hooks: M3Hoo
     await store.save();
     await log(`  final -> ${finalPath}`);
   });
+  await hooks.gate("review-final");
   return { finalPath };
 }

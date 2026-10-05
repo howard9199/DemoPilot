@@ -4,11 +4,21 @@
 
 ## 總覽
 
-| 階段 | 狀態 | Tag | 影片 |
-| --- | --- | --- | --- |
-| M1 最小 pipeline | 完成 | `m1-done` | `out/m1/` |
-| M2 內容自動化 | 完成 | `m2-done` | `out/m2/` |
-| M3 視覺與品質 | 完成 | `m3-done` | `out/m3/` |
+四個 milestone 都完成，所有完成條件都通過，沒有因為修正 3 次仍失敗而停止的階段。
+
+| 階段 | 狀態 | Tag | 影片 | 完整執行次數 | Claude 花費（約） |
+| --- | --- | --- | --- | --- | --- |
+| M1 最小 pipeline | 完成 | `m1-done` | `out/m1/` | 7 / 10 | 0（M1 沒有 agent） |
+| M2 內容自動化 | 完成 | `m2-done` | `out/m2/` | 2 / 10 | 5.4 美元 |
+| M3 視覺與品質 | 完成 | `m3-done` | `out/m3/` | 1 / 10 | 9.2 美元 |
+| M4 人機互動 | 完成 | `m4-done` | `out/m4/` | 1 / 10 | 8.9 美元 |
+
+建議的檢核重點：
+
+- **M1 的「推近清晰度」結論已在 M3 更正**（見 M1 一節），M3 因此把推近倍率降到 1.5 倍。
+- **登入流程以 DemoPilot 自帶的測試 app 驗證**，不是 BadmintonGPT（見 DECISIONS.md 待確認第 5 項）。
+- **`DECISIONS.md` 的「待使用者確認」共 11 項。**
+- 本機上仍在執行的服務：Deployer 啟動的 `demopilot-badmintongpt`（BadmintonGPT 的獨立實例，127.0.0.1:18870）。正式環境的 BadmintonGPT 容器從未被改動，原資料夾的 `git status` 從頭到尾一致。
 
 ## M1 最小 pipeline
 
@@ -173,3 +183,41 @@ M1 原本的結論是「改用 DPR 2、3840×2160 錄製即可」，M3 實作時
 - **頁面切換時可能有一瞬間的空白或未繪製完成的畫面**，例如 s02 送出問題後切換到對話頁的 0.5 秒。
 - **演練資料累積**（同 M2）：側欄的對話紀錄越來越多，Reviewer 依檢查清單記為已知限制。
 - **每次執行的時間較長。** 執行 1 從分析到輸出約 80 分鐘，其中 Operator 的演練與修正佔大部分。
+
+## M4 人機互動
+
+規格：`docs/M4-spec.md`。指令：`./bin/demopilot.mjs serve`，網站在 `http://127.0.0.1:4317/`。
+
+### 完成條件
+
+| # | 完成條件 | 結果 | 證據 |
+| --- | --- | --- | --- |
+| 1 | 網站可以選擇 BadmintonGPT 的資料夾建立 run，五個審核點各有一個頁面，每個審核點至少修改一次後產出最終影片 | 通過 | `scripts/m4-e2e.ts` 以 Playwright 操作網站（在首頁輸入資料夾、在各審核頁面填表與送出意見），run `badmintongpt-20261005-000929`。五個審核點的修改：(1) 勾選 3 個功能並填寫目標觀眾；(2) 直接改開場 title card 的文字；(3) 對 s02 的演練給意見；(4) 以中文要求縮短 s03 過場的文字；(5) 在最終影片審核點要求修改結尾卡片。最終影片 `out/m4/badmintongpt-20261005-000929.mp4`（1920×1080、40.9 秒），`measure-final.json` 全部通過 |
+| 2 | 每次修改只重做受影響的 scene | 通過 | `m4-e2e-report.json` 比對每次修改前後各 scene 的旁白、錄影、腳本、動畫參數、片段的檔案時間與通過檢查的片段雜湊：演練意見只改了 s02 的腳本與演練結果；rough cut 意見與最終影片意見各只重新 render 一個 scene（s03、s05），其他 scene 都是快取命中且沒有重新 TTS、錄影 |
+| 3 | 文字意見經 Orchestrator 轉成修改清單，並記錄在 `changeLog` | 通過 | `state.json` 的 `changeLog`：s02 `rerecord`（演練階段改為重新演練）、s03 `onScreenText`、s05 `onScreenText`，加上審核點 2 的直接編輯 s01 `onScreenText`；每筆記錄了受影響的 scene 與退回的步驟。Orchestrator 以使用者的語言回覆說明（例如中文意見得到中文說明） |
+| 4 | 網站與 pipeline 只透過 HTTP API 溝通 | 通過 | `web/` 的頁面只經由 `web/api.js` 呼叫 `/api/*`；所有讀寫 run 的邏輯在 `src/server/api.ts` |
+| 5 | 修改的套用與重做範圍判斷有單元測試 | 通過 | `pnpm test`：96 個測試全部通過（新增 `tests/changes.test.ts`、`tests/api.test.ts`） |
+| 6 | Orchestrator 的 prompt 與 skill 以英文放在 `agents/orchestrator/` | 通過 | `prompt.md` 與 `skills/redo-scope/SKILL.md` |
+
+此外，`verify-m3.ts` 對這個 run 也全部通過（title、過場、logo、鏡頭、每個 scene 與 rough cut 的兩層檢查、品牌主色），整個流程中 BadmintonGPT 原資料夾的原始碼快照前後一致。
+
+### 開發期間的測試
+
+完整執行前，先複製 M3 的 run（`m4-dev`）並設為互動模式，在 rough cut 審核點測試：直接修改 s07 的旁白後，只有 s07 重新 TTS、render 與檢查，其他 6 個 scene 都是快取命中；以中文意見修改 s05 過場時，發現 Reviewer 以分鏡中仍寫著舊文字的驗收條件退回使用者的修改，因此讓 Reviewer 收到該 scene 的使用者修改並以它為準。
+
+### 完整執行 pipeline 的次數與花費
+
+共 1 次（上限 10 次），以網站完整走過五個審核點，Claude 花費約 8.08 美元。另外 `m4-dev` 的局部重做測試花費約 0.8 美元（不算完整執行）。
+
+### 與設計文件的差異
+
+- 修改由 API 立即套用到分鏡與狀態，需要 agent 的部分（Motion Designer、Operator、Director）在 pipeline 下次執行時處理。
+- 審核點之後的修改會退回之後所有的審核點，所以在最終影片審核點給意見後，會先回到 rough cut 審核點。
+- 網站沒有獨立的 contact sheet 頁面，contact sheet 顯示在審核點 3 的頁面上。
+
+### 已知問題
+
+- **畫面文字的修改粒度。** 分鏡的 `onScreenText` 只有一個欄位，Motion Designer 再決定放在標題或副標題。測試中要求修改結尾卡片的「subtitle line」，結果改成了標題，且標題重複了 logo 中的產品名稱。
+- **網站沒有即時進度。** 頁面每 3 到 4 秒輪詢一次狀態；長時間的步驟（Operator 演練、render）只顯示目前的步驟名稱。
+- **伺服器重新啟動會中斷執行中的 run。** run 的狀態已寫入 `state.json`，在 Run 頁面按「Retry / continue」即可續跑。
+- **Deployer 啟動的 BadmintonGPT 實例（compose project `demopilot-badmintongpt`）在測試結束後仍在執行**，停止指令記錄在各 run 的 `deployment.json`。

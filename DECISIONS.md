@@ -187,6 +187,41 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 - `state.json` 的 scene 新增 `approvedClip`（通過兩層檢查的片段雜湊）。
 - 分鏡規則改為 5–8 個 scene、以 title 開場、至少一個 transition；各類型的預估時長範圍見 `src/pipeline/auto.ts`。
 
+## M4
+
+### 網站與 API
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 技術 | Node 內建 `http` 伺服器加上純 HTML／JavaScript 模組，不使用前端框架與建置工具 | 功能優先的第一版；之後會重新設計介面 |
+| 溝通層 | 網頁只呼叫 `src/server/api.ts` 提供的 JSON API（`web/api.js` 是唯一的呼叫點）；媒體檔以 `/media/<run>/<path>` 提供並支援 Range | 依第 11 章：網站與 pipeline 的溝通集中在一層 API |
+| 位址 | 只綁 `127.0.0.1:4317`，沒有登入 | 只在使用者自己的機器上執行 |
+| 執行方式 | pipeline 在伺服器的程序內執行，每個 run 同時只有一個；執行中拒絕修改（HTTP 409） | 避免同時寫入 `state.json` |
+| 審核點 | 五個審核點是 pipeline 的步驟（`review-brief`、`review-storyboard`、`review-rehearsal`、`review-roughcut`、`review-final`）；網站建立的 run 在審核點暫停，CLI 的 `demopilot auto` 自動通過 | 一套流程兩種用法，M3 的行為不變 |
+| 審核點 2 的設定 | 功能勾選、目標觀眾、長度、備註存在 `state.json` 的 `preferences`，交給 Director | 依設計文件第 7 章 |
+| repo URL | 以 `git clone --depth 1` 複製到 `.demopilot/imports/` | 依設計文件 §2；只接受 `https://` 或 `git@` 開頭的網址 |
+| 上傳圖片 | 存在 run 目錄的 `uploads/`，素材清單的 `source` 為 `user`；替換既有素材時改寫該素材的路徑 | 不寫入專案資料夾 |
+
+### 修改與重做範圍
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 修改的套用 | API 收到修改（直接編輯或 Orchestrator 的結果）後立即套用到分鏡與 `state.json`，退回受影響的步驟，再重新啟動 pipeline | 實作最簡單；`pendingChanges` 欄位保留但目前不使用 |
+| 只重做受影響的 scene | 不另外追蹤依賴關係，而是靠既有的逐 scene 進度：旁白與錄影逐 scene 記錄完成狀態，片段以規格雜湊快取並記錄 `approvedClip`；退回步驟時只有輸入改變的 scene 會重新產生與重新檢查 | 規則少、可測試（`tests/changes.test.ts`） |
+| 審核點之後的修改 | 修改會把之後的審核點退回待確認；例如在最終影片給意見，run 會回到 rough cut 審核點 | 修改後的內容都要重新給使用者看 |
+| 旁白修改後是否重錄 | 新旁白加 0.5 秒超過錄影長度，或長度變化超過 20% 才重錄 | 依設計文件 §7 |
+| 演練階段的錄影意見 | `rerecord` 在還沒有錄影時改為重新演練該 scene | 審核點 5 只有演練截圖 |
+| Reviewer 與使用者修改的衝突 | 使用者修改過的 scene，Reviewer 會收到修改內容，並以修改取代分鏡中引用舊內容的驗收條件 | 開發測試時 Reviewer 因驗收條件仍寫著舊的過場文字而退回使用者的修改 |
+
+### Orchestrator
+
+| 項目 | 決定 | 理由 |
+| --- | --- | --- |
+| 工具 | 沒有工具；分鏡、scene 狀態、未解決的檢查與 Reviewer 問題、視覺風格都放在任務內容中 | 需要的資料量小，一次給齊最簡單 |
+| 輸出 | 給使用者看的說明（使用者的語言）與修改清單（9 種修改，見 `docs/M4-spec.md`） | 依設計文件 §4 |
+| 模型設定 | `claude-opus-5-5`，effort `medium`，每次 2 美元上限 | 判斷單純 |
+| 需要 agent 的修改 | 由 pipeline 在下次執行時處理：畫面文字與動畫意見交給 Motion Designer 只改該 scene、錄影意見交給 Operator、風格意見重跑 style 步驟、重新規劃交給 Director | 修改的套用不需要等 agent，網頁可以立即回應 |
+
 ## 待使用者確認
 
 1. **影片片段檢索沒有放進 demo。** 這是 BadmintonGPT 最有畫面的功能，但在本機實例上回應約 60 秒且多次回傳無法播放的影片。若希望 demo 包含它，需要先確認遠端的 video retrieval 服務是否穩定。
@@ -198,3 +233,5 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 7. **Agent 探索產品時會在 demo 實例留下對話紀錄**，錄影畫面的側欄會看到這些對話。可在錄影前重建 demo 實例的 volume 來清空。
 8. **Motion Designer 填寫參數化範本，而不是寫 render 程式碼。** 若希望 agent 能做出範本以外的動畫，需要另外設計程式碼產生與檢查的流程。
 9. **字體限於 render 映像檔內的七種。** 若品牌字體不在其中（例如 BadmintonGPT 的 Noto Sans TC），以最接近的字體代替。
+10. **網站沒有登入，只綁 127.0.0.1。** 若要讓其他裝置連線，需要另外加上驗證。
+11. **審核點之後的修改一律退回之後所有的審核點。** 若希望小修改（例如只改一個過場的文字）在最終影片審核點直接重新輸出，可以改成只退回最終影片。

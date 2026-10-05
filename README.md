@@ -10,6 +10,7 @@ report in `REPORT.md`.
 | Milestone | What works |
 | --- | --- |
 | M1 minimal pipeline | Hand-written storyboard + action scripts → preflight, TTS with word timestamps, headless screen recording with click log and sync marker, subtitles, Remotion compose, quality checks, resumable state machine |
+| M4 human in the loop | Local website (`demopilot serve`) with the five review points, direct edits, image uploads, text feedback interpreted by the Orchestrator agent, and redo limited to the affected scenes |
 | M3 visuals and quality | Automatic camera from the click log, vector cursor and window background; Motion Designer (brand-based style, title / transition / image scenes); programmatic checks plus a Reviewer agent at rehearsal, scene and rough-cut level with send-back to the producing agent; per-scene render cache |
 | M2 content automation | `demopilot auto <project-dir>`: Analyst, Deployer, Director and Operator agents (Claude Agent SDK) read the project, deploy it in place, plan the storyboard and write rehearsed action scripts; the project folder is protected by source snapshots |
 
@@ -43,6 +44,9 @@ docker build -t demopilot-render:1 -f docker/render.Dockerfile docker
 
 # Let the agents do everything for a local project folder (M2)
 ./bin/demopilot.mjs auto ~/path/to/project [--run-id <id>] [--duration 45] [--export out/m2]
+
+# Website with the five review points (M4): http://127.0.0.1:4317/
+./bin/demopilot.mjs serve [--port 4317]
 
 # Resume an interrupted run: run again with the same id
 ./bin/demopilot.mjs run fixtures/badmintongpt --run-id <id>
@@ -90,6 +94,7 @@ plugin). Tools are in-process MCP servers (`src/mcp/`).
 | Operator | Read | `browser`, `rehearse` | `scenes/<id>/action-script.json` |
 | Motion Designer | Read | `motion` (preview stills) | `style.json`, `scenes/<id>/motion.json` |
 | Reviewer | Read | `review` (extract frames) | `review-*.json` |
+| Orchestrator | – | – | changes for the pipeline (website feedback) |
 
 Safety rails: agents cannot read `.env` files or keys (a PreToolUse hook),
 shell output is masked with the values from `.env` files, the shell guard blocks
@@ -98,6 +103,25 @@ projects/containers, and every agent step is bracketed by a source snapshot of
 the project folder (any change stops the run and is restored).
 
 The model defaults to `claude-opus-5-5` (override with `DEMOPILOT_MODEL`).
+
+## Website (M4)
+
+`demopilot serve` starts a local site. Pick a project folder (or a repository
+URL), and the run pauses at five review points, one page each:
+
+| Page | You can |
+| --- | --- |
+| 1. Brief | choose the features to show, the audience and the length |
+| 2. Storyboard | edit narration, on-screen text and steps; reorder or remove scenes; upload or replace images; ask for a different style |
+| 3. Rehearsal | check the contact sheet and each scene's screenshots; give feedback per scene |
+| 4. Rough cut | play the draft scene by scene; give feedback per scene |
+| 5. Final | confirm, or send it back with feedback |
+
+Text feedback (any language) goes to the Orchestrator agent, which turns it
+into concrete changes (`src/pipeline/changes.ts`). Only the affected scenes
+are redone: narration, recordings and clips are tracked per scene and clips
+are cached by spec hash. Pages talk to the pipeline only through the JSON API
+in `src/server/api.ts`.
 
 ## Test apps
 
@@ -124,6 +148,7 @@ src/
   cli.ts              command line
   agents/runAgent.ts  Claude Agent SDK wrapper (one session per agent call)
   mcp/                in-process MCP servers exposing tools to agents
+  server/             local website: HTTP server and the API layer (api.ts)
   pipeline/           state machine (state.json): run.ts (M1), auto.ts (M2), produce.ts (shared)
   schemas/            zod schemas for every JSON format
   tools/
@@ -140,7 +165,8 @@ src/
     compose/          Remotion render (runs in Docker), per-scene clips and render cache
     measure/          duration/subtitle checks, click-sync verification
   remotion/           Remotion compositions (DemoVideo for M1, SceneClip + Assembly for M3)
-agents/<name>/        prompts and skills (analyst, deployer, director, operator, motion-designer, reviewer)
+agents/<name>/        prompts and skills (analyst, deployer, director, operator, motion-designer, reviewer, orchestrator)
+web/                  the website's pages (plain HTML + JS modules)
 fixtures/badmintongpt/
 test-apps/notes-app/
 scripts/              one-off verification scripts

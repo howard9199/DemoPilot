@@ -288,3 +288,29 @@ export const ReviewResultSchema = z.object({
   checked: z.array(z.string()),
 });
 export type ReviewResult = z.infer<typeof ReviewResultSchema>;
+
+// ---- M4: review points and changes (docs/M4-spec.md) ----
+
+export const REVIEW_POINTS = ["review-brief", "review-storyboard", "review-rehearsal", "review-roughcut", "review-final"] as const;
+export type ReviewPoint = (typeof REVIEW_POINTS)[number];
+
+export const ChangeSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("narration"), sceneId: z.string(), text: z.string() }),
+  z.object({ type: z.literal("onScreenText"), sceneId: z.string(), text: z.string() }),
+  z.object({ type: z.literal("steps"), sceneId: z.string(), steps: z.array(z.string()).min(1), note: z.string().optional() }),
+  z.object({ type: z.literal("motion"), sceneId: z.string(), instructions: z.string().min(1) }),
+  z.object({ type: z.literal("rerecord"), sceneId: z.string(), instructions: z.string().min(1) }),
+  z.object({ type: z.literal("style"), instructions: z.string().min(1) }),
+  z.object({ type: z.literal("order"), sceneIds: z.array(z.string()).min(1) }),
+  z.object({ type: z.literal("remove"), sceneId: z.string() }),
+  z.object({ type: z.literal("replan"), instructions: z.string().min(1) }),
+]);
+export type Change = z.infer<typeof ChangeSchema>;
+
+export const PreferencesSchema = z.object({
+  featureIds: z.array(z.string()).optional(),
+  audience: z.string().optional(),
+  targetDurationS: z.number().min(30).max(60).optional(),
+  notes: z.string().optional(),
+});
+export type Preferences = z.infer<typeof PreferencesSchema>;
