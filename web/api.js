@@ -1,5 +1,7 @@
 // The website's only way to talk to DemoPilot: the JSON API in src/server/api.ts.
 async function call(method, url, body) {
+  // Every POST is JSON (the server rejects anything else).
+  if (method !== "GET") body = body ?? {};
   const res = await fetch(url, {
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
@@ -21,4 +23,5 @@ export const api = {
   edit: (id, point, body) => call("POST", `/api/runs/${id}/review/${point}/edit`, body),
   feedback: (id, body) => call("POST", `/api/runs/${id}/feedback`, body),
   uploadAsset: (id, body) => call("POST", `/api/runs/${id}/assets`, body),
+  stopDeployment: (id) => call("POST", `/api/runs/${id}/stop-deployment`),
 };

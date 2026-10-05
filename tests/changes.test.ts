@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyChange, briefChoicesChanged, canApprove, ChangeError, needsRerecord, reopenReview, replanForBrief } from "../src/pipeline/changes.js";
+import { applyChange, briefChoicesChanged, canApprove, ChangeError, currentStep, needsRerecord, pointStatus, reopenReview, replanForBrief, resetForAssetChange, runStatus } from "../src/pipeline/changes.js";
 import { StateStore, type RunState } from "../src/pipeline/state.js";
 import type { Storyboard } from "../src/schemas/index.js";
 
@@ -166,5 +166,61 @@ describe("review points", () => {
     expect(canApprove(st, "review-brief")).toBe(true);
     expect(canApprove(st, "review-roughcut")).toBe(false);
     expect(canApprove(doneState(), "review-roughcut")).toBe(true);
+  });
+});
+
+describe("brief re-plan baseline (ISSUES.md 1, 3)", () => {
+  it("still re-plans when the new choices were saved earlier but never planned", () => {
+    // Saved choices are already the new ones (e.g. approved on an older server),
+    // but the storyboard was planned with the defaults.
+    const saved = { featureIds: ["a", "b"], audience: "coaches", targetDurationS: 60 };
+    expect(replanForBrief({}, saved, true)?.type).toBe("replan");
+    // Once planned with them, approving again does nothing.
+    expect(replanForBrief(saved, saved, true)).toBeNull();
+  });
+  it("treats an untouched form as no change", () => {
+    expect(briefChoicesChanged({}, { customFeatures: [], targetDurationS: 45, audience: "", notes: "  " })).toEqual([]);
+    expect(replanForBrief({}, { customFeatures: [], targetDurationS: 45 }, true)).toBeNull();
+    // An explicit feature list differs from "the Director decides".
+    expect(briefChoicesChanged({}, { featureIds: ["a"] })).toEqual(["featureIds"]);
+  });
+});
+
+describe("status shown on the website (ISSUES.md 2, 6)", () => {
+  it("derives the run status", () => {
+    const st = doneState();
+    expect(runStatus(st, null)).toBe("done");
+    expect(runStatus(st, "running")).toBe("running");
+    expect(runStatus(st, "thinking")).toBe("thinking");
+    const half = doneState();
+    half.steps.final = { status: "pending", attempts: 0 };
+    expect(runStatus(half, null)).toBe("stopped"); // e.g. after a server restart
+    half.waiting = "review-roughcut";
+    expect(runStatus(half, null)).toBe("waiting");
+  });
+  it("marks a reached review point as updating while it is redone, outdated when nothing runs", () => {
+    const r = applyChange(doneState(), sb, { type: "narration", sceneId: "s02", text: "New words for scene two." });
+    expect(pointStatus(r.state, "review-roughcut", "running")).toBe("updating");
+    expect(pointStatus(r.state, "review-roughcut", "stopped")).toBe("outdated");
+    expect(pointStatus(r.state, "review-storyboard", "running")).toBe("approved");
+    const fresh = StateStore.fresh("r", "/p", "auto");
+    expect(pointStatus(fresh, "review-final", "running")).toBe("not-reached");
+    fresh.waiting = "review-brief";
+    fresh.reviews["review-brief"] = { status: "pending" };
+    expect(pointStatus(fresh, "review-brief", "waiting")).toBe("waiting");
+    fresh.steps.analyze = { status: "running", attempts: 1 };
+    expect(currentStep(fresh)).toBe("analyze");
+  });
+});
+
+describe("image uploads (ISSUES.md 7)", () => {
+  it("re-run the scenes step and later steps, nothing before", () => {
+    const r = resetForAssetChange(doneState());
+    expect(r.resetSteps[0]).toBe("scenes");
+    expect(r.state.steps.record.status).toBe("done");
+    expect(r.state.steps.scenes.status).toBe("pending");
+    expect(r.state.reviews["review-roughcut"].status).toBe("pending");
+    const reopened = reopenReview(r.state, "review-storyboard");
+    expect(reopened.steps["review-storyboard"].status).toBe("pending");
   });
 });

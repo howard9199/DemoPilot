@@ -62,6 +62,17 @@ async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, fil
   fs.createReadStream(file).pipe(res);
 }
 
+export function checkRequest(req: { method?: string; headers: http.IncomingHttpHeaders }): { status: number; error: string } | null {
+  const host = req.headers.host ?? "";
+  if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) return { status: 403, error: "forbidden host" };
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${host}`) return { status: 403, error: "forbidden origin" };
+    if (!/^application\/json\b/.test(req.headers["content-type"] ?? "")) return { status: 415, error: "application/json required" };
+  }
+  return null;
+}
+
 type Handler = (m: RegExpMatchArray, req: http.IncomingMessage) => Promise<unknown>;
 const routes: [string, RegExp, Handler][] = [
   ["GET", /^\/api\/runs$/, () => api.listRuns()],
@@ -74,11 +85,17 @@ const routes: [string, RegExp, Handler][] = [
   ["POST", /^\/api\/runs\/([^/]+)\/review\/([a-z-]+)\/edit$/, async (m, req) => api.edit(m[1], m[2], await readBody(req))],
   ["POST", /^\/api\/runs\/([^/]+)\/feedback$/, async (m, req) => api.feedback(m[1], await readBody(req))],
   ["POST", /^\/api\/runs\/([^/]+)\/assets$/, async (m, req) => api.uploadAsset(m[1], await readBody(req))],
+  ["POST", /^\/api\/runs\/([^/]+)\/stop-deployment$/, (m) => api.stopDeployment(m[1])],
 ];
 
 export function createServer() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    // Only this machine's browser, on this site: a Host check stops DNS
+    // rebinding, and POSTs need a same-origin JSON request, which other
+    // websites cannot send without a CORS preflight that this server never allows.
+    const reject = checkRequest(req);
+    if (reject) return sendJson(res, reject.status, { error: reject.error });
     try {
       for (const [method, re, handler] of routes) {
         const m = url.pathname.match(re);

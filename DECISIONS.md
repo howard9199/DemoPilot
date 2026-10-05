@@ -212,7 +212,14 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 | 審核點之後的修改 | 修改會把之後的審核點退回待確認；例如在最終影片給意見，run 會回到 rough cut 審核點 | 修改後的內容都要重新給使用者看 |
 | 已通過的審核點再修改 | 在已通過的頁面「儲存修改」、上傳圖片後儲存或送出意見時，該審核點也退回待確認，run 重做受影響的部分後回到這一頁；按 Approve 時則直接套用並繼續 | 使用者試用時發現：原本修改會套用，但 run 不會回到這一頁，預覽也不會更新 |
 | Review 1 在分鏡完成後再修改 | 功能、自訂功能、觀眾、長度或備註有變動且分鏡已存在時，Approve 會自動加上 `replan`（從分鏡開始重做，保留部署），頁面會先提示並要求確認 | 使用者試用時發現：原本新設定只被存起來，`direct` 已完成而被跳過，設定不會生效 |
-| 尚未到達的審核點 | 不能核准（HTTP 409） | 原本提早核准會讓 run 之後直接通過該審核點，使用者看不到內容 |
+| 尚未到達的審核點 | 不能核准，也不能編輯或送出意見（HTTP 409） | 原本提早核准會讓 run 之後直接通過該審核點，使用者看不到內容 |
+| Review 1 是否重新規劃的比較基準 | 與「目前分鏡規劃時用的選擇」（`plannedPreferences`，`direct` 步驟寫入）比較，不是與上次存檔的選擇比較；「未設定」與預設值（長度 45 秒、空清單、空字串）視為相同；沒動過的功能勾選不送出（`featureIds` 未設定表示由 Director 決定） | `docs/ISSUES.md` 第 1、3 項：選擇存了卻沒重新規劃後，之後永遠比不出差異；什麼都沒改也可能觸發重新規劃 |
+| 同一個 run 的請求 | 每個 run 一把鎖，在第一個 `await` 前取得，涵蓋 Approve、編輯、意見、上傳、續跑、停止部署；Orchestrator 處理期間狀態為 `thinking` | `docs/ISSUES.md` 第 4 項：處理意見期間可以啟動第二條 pipeline |
+| 本機 API 的來源檢查 | 只接受 Host 為 `127.0.0.1` 或 `localhost`；POST 必須是 `application/json`，有 Origin 時必須是本站；`/media` 不提供 `auth/`、`deploy/`、`source-backup/`、`work/`、`agents/` | `docs/ISSUES.md` 第 5 項：其他網頁可以對本機 API 發請求，DNS rebinding 可讀登入狀態 |
+| 審核點的顯示狀態 | API 由 `state.json` 推導 run 狀態（running、thinking、waiting、failed、done、stopped）與每個審核點的狀態（waiting、approved、updating、outdated、not-reached）；過期的頁面變淡並停用按鈕，導覽列標示每個審核點的狀態 | `docs/ISSUES.md` 第 2、6 項 |
+| 重新規劃時的舊 scene 檔案 | 在 `direct` 步驟寫出新分鏡時才移到 `scenes-replaced-*` | Director 失敗時，舊分鏡與它的檔案保持一致 |
+| 分鏡長度 | Director 的分鏡總長必須在使用者選擇的長度 ±15% 內，否則退回 Director | 原本只檢查 30–60 秒 |
+| 停止部署 | Run 頁的「Stop the deployed app」依 `deployment.json` 記錄的停止指令執行，指令同樣經過 shell 防護 | Deployer 的背景程式只記在記憶體，server 重啟後無法停止 |
 | 旁白修改後是否重錄 | 新旁白加 0.5 秒超過錄影長度，或長度變化超過 20% 才重錄 | 依設計文件 §7 |
 | 演練階段的錄影意見 | `rerecord` 在還沒有錄影時改為重新演練該 scene | 審核點 5 只有演練截圖 |
 | Reviewer 與使用者修改的衝突 | 使用者修改過的 scene，Reviewer 會收到修改內容，並以修改取代分鏡中引用舊內容的驗收條件 | 開發測試時 Reviewer 因驗收條件仍寫著舊的過場文字而退回使用者的修改 |
@@ -239,3 +246,4 @@ BadmintonGPT 的正式設定（`NANOBOT_WEBUI_TRUST_PROXY=1`）不需要登入�
 9. **字體限於 render 映像檔內的七種。** 若品牌字體不在其中（例如 BadmintonGPT 的 Noto Sans TC），以最接近的字體代替。
 10. **網站沒有登入，只綁 127.0.0.1。** 若要讓其他裝置連線，需要另外加上驗證。
 11. **審核點之後的修改一律退回之後所有的審核點。** 若希望小修改（例如只改一個過場的文字）在最終影片審核點直接重新輸出，可以改成只退回最終影片。
+12. **Deployer 的 shell 指令篩選是黑名單。** 專案資料夾靠事後比對與還原保護，資料夾以外的檔案沒有保護（`docs/ISSUES.md` 第 8 項）。若要更嚴格，可讓 Deployer 的 shell 在容器或 `bwrap` 中執行並唯讀掛載專案資料夾；這會讓部署更容易失敗，所以先維持設計文件的取捨。

@@ -1,14 +1,28 @@
 import { api } from "./api.js";
 import { h, header, runId, statusBanner, approveButton } from "./common.js";
 
+// Same rules as normalizeBrief() in src/pipeline/changes.ts: "not set" equals
+// the default, and featureIds stays null when the Director decides.
+const normalize = (p) => ({
+  featureIds: p.featureIds ? [...p.featureIds].sort() : null,
+  customFeatures: [...(p.customFeatures ?? [])].map((c) => c.trim()).sort(),
+  audience: (p.audience ?? "").trim(),
+  targetDurationS: p.targetDurationS ?? 45,
+  notes: (p.notes ?? "").trim(),
+});
+const differs = (a, b) => JSON.stringify(normalize(a)) !== JSON.stringify(normalize(b));
+
 const POINT = "review-brief";
 header(POINT);
 const app = document.getElementById("app");
 const load = async () => {
   const r = await api.getReview(runId, POINT);
   if (!r.brief) return app.replaceChildren(h("p", { class: "note" }, "The Analyst has not finished yet."));
+  // Without saved choices the high-value features are pre-ticked; that default is
+  // only sent if the user actually touches the checkboxes.
   const chosen = new Set(r.preferences.featureIds ?? r.brief.features.filter((f) => f.demoValue === "high").map((f) => f.id));
-  const boxes = r.brief.features.map((f) => h("input", { type: "checkbox", value: f.id, checked: chosen.has(f.id), class: "feature" }));
+  let featuresTouched = !!r.preferences.featureIds;
+  const boxes = r.brief.features.map((f) => h("input", { type: "checkbox", value: f.id, checked: chosen.has(f.id), class: "feature", onchange: () => (featuresTouched = true) }));
   // Features the user adds in their own words.
   const custom = [...(r.preferences.customFeatures ?? [])];
   const customList = h("ul", { class: "features" });
@@ -51,18 +65,20 @@ const load = async () => {
       h("div", { class: "row" }, h("label", {}, "Audience"), audience, h("label", {}, "Length (s)"), duration),
       h("details", {}, h("summary", {}, "Notes for the Director"), notes)),
     images.length ? h("p", { class: "note" }, `${images.length} image(s) found in the project, including ${images.slice(0, 2).map((i) => i.id).join(", ")}. You can replace them on the storyboard page.`) : null,
+    r.planned && differs(r.plannedPreferences, r.preferences)
+      ? h("p", { class: "note warn" }, "Your saved choices differ from the ones the current storyboard was planned with. Approve to plan the video again with them.")
+      : null,
     r.planned ? h("p", { class: "note warn" }, "The storyboard already exists. Approving changed choices plans the whole video again: the scenes, rehearsals, recordings and later reviews are redone. The deployment is kept.") : null,
     approveButton(POINT, () => {
       const preferences = {
-        featureIds: boxes.filter((b) => b.checked).map((b) => b.value),
+        ...(featuresTouched ? { featureIds: boxes.filter((b) => b.checked).map((b) => b.value) } : {}),
         customFeatures: custom,
         audience: audience.value || undefined,
         targetDurationS: Number(duration.value),
         notes: notes.value || undefined,
       };
-      const same = (a, b) => JSON.stringify(Array.isArray(a) ? [...a].sort() : (a ?? null)) === JSON.stringify(Array.isArray(b) ? [...b].sort() : (b ?? null));
-      const changed = Object.keys(preferences).some((k) => !same(preferences[k], r.preferences[k]));
-      if (r.planned && changed && !confirm("Plan the whole video again with these choices?")) return null;
+      const next = { ...r.preferences, ...preferences };
+      if (r.planned && differs(r.plannedPreferences, next) && !confirm("Plan the whole video again with these choices?")) return null;
       return { preferences };
     }),
   );

@@ -9,7 +9,9 @@
   "scripts": {
     "demopilot": "tsx src/cli.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "serve": "tsx src/cli.ts serve",
+    "serve:dev": "tsx watch src/cli.ts serve"
   },
   "engines": {
     "node": ">=20"

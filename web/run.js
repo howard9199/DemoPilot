@@ -1,29 +1,65 @@
 import { api } from "./api.js";
-import { h, header, runId, POINTS } from "./common.js";
+import { h, header, runId, POINTS, statusBanner, flash } from "./common.js";
 
 header("run");
 const app = document.getElementById("app");
+
+// Sections are built once and only redrawn when their data changes, so the log
+// keeps its scroll position and selected text.
+const summary = h("section", { class: "card" });
+const steps = h("section", { class: "card" });
+const scenes = h("section", { class: "card" });
+const changes = h("section", { class: "card" });
+const log = h("pre", { class: "log" });
+app.append(summary, steps, scenes, changes, h("section", { class: "card" }, h("h2", {}, "Log"), log));
+
+const last = {};
+const update = (key, el, data, draw) => {
+  const json = JSON.stringify(data);
+  if (last[key] === json) return;
+  last[key] = json;
+  el.replaceChildren(...draw(data).filter(Boolean));
+};
+
+const stopDeployment = async () => {
+  if (!confirm("Stop the app DemoPilot deployed for this run?")) return;
+  try {
+    const r = await api.stopDeployment(runId);
+    flash(r.results.map((x) => `${x.ok ? "Stopped" : "Failed"}: ${x.command}`).join(" · "), r.results.every((x) => x.ok) ? "ok" : "bad");
+  } catch (e) {
+    flash(`Error: ${e.message}`, "bad");
+  }
+};
+
 const render = async () => {
   const run = await api.getRun(runId);
-  const log = await api.getLog(runId);
-  app.replaceChildren(
-    h("section", { class: "card" },
-      h("div", {}, h("b", {}, "Project: "), run.project),
-      h("div", {}, h("b", {}, "State: "), run.waiting ? `waiting for you at ${run.waiting}` : run.runner?.status ?? "stopped"),
-      run.runner?.error ? h("div", { class: "over" }, run.runner.error) : null,
-      run.runner?.status === "failed" || (!run.runner && !run.waiting) ? h("button", { onclick: async () => { await api.resume(runId); render(); } }, "Retry / continue") : null,
-      run.waiting ? h("p", {}, h("a", { href: `${POINTS.find((p) => p[0] === run.waiting)[1]}?id=${runId}` }, "Open the review page →")) : null,
-      run.outputs.final ? h("p", {}, h("a", { href: run.outputs.final }, "Download the final video")) : null,
-    ),
-    h("section", { class: "card" }, h("h2", {}, "Steps"),
-      h("table", {}, ...run.steps.map((s) => h("tr", {}, h("td", {}, s.name), h("td", {}, s.status), h("td", { class: "note" }, s.error ?? ""))))),
-    h("section", { class: "card" }, h("h2", {}, "Scenes"),
-      h("table", {}, h("tr", {}, h("th", {}, "Scene"), h("th", {}, "Status"), h("th", {}, "Narration"), h("th", {}, "Recording")),
-        ...run.scenes.map((s) => h("tr", {}, h("td", {}, s.sceneId), h("td", { class: s.status === "needs_user" ? "over" : "" }, s.status), h("td", {}, s.narrationMs ? `${(s.narrationMs / 1000).toFixed(1)} s` : "–"), h("td", {}, s.recordingMs ? `${(s.recordingMs / 1000).toFixed(1)} s` : "–"))))),
-    h("section", { class: "card" }, h("h2", {}, "Changes you made"),
-      run.changeLog.length ? h("table", {}, ...run.changeLog.map((c) => h("tr", {}, h("td", {}, c.point), h("td", {}, c.change.type), h("td", {}, c.affectedScenes.join(", ") || "assembly only")))) : h("p", { class: "note" }, "None yet.")),
-    h("section", { class: "card" }, h("h2", {}, "Log"), h("pre", { class: "log" }, log.lines.join("\n"))),
-  );
+  const lines = (await api.getLog(runId)).lines;
+  update("summary", summary, { project: run.project, status: run.status, waiting: run.waiting, error: run.runner?.error, final: run.outputs.final, deployment: run.deployment }, (d) => [
+    h("div", {}, h("b", {}, "Project: "), d.project),
+    h("div", {}, h("b", {}, "State: "), d.waiting ? `waiting for you at ${d.waiting}` : d.status),
+    d.error ? h("div", { class: "over" }, d.error) : null,
+    d.waiting ? h("p", {}, h("a", { href: `${POINTS.find((p) => p[0] === d.waiting)[1]}?id=${runId}` }, "Open the review page →")) : null,
+    d.final ? h("p", {}, h("a", { href: d.final }, "Download the final video")) : null,
+    d.deployment ? h("p", {}, "Deployed app: ", h("a", { href: d.deployment.url, target: "_blank" }, d.deployment.url), " ", h("button", { onclick: stopDeployment }, "Stop the deployed app")) : null,
+  ]);
+  update("steps", steps, run.steps, (d) => [h("h2", {}, "Steps"), h("table", {}, ...d.map((s) => h("tr", {}, h("td", {}, s.name), h("td", {}, s.status), h("td", { class: "note" }, s.error ?? ""))))]);
+  update("scenes", scenes, run.scenes, (d) => [
+    h("h2", {}, "Scenes"),
+    h("table", {}, h("tr", {}, h("th", {}, "Scene"), h("th", {}, "Status"), h("th", {}, "Narration"), h("th", {}, "Recording")),
+      ...d.map((s) => h("tr", {}, h("td", {}, s.sceneId), h("td", { class: s.status === "needs_user" ? "over" : "" }, s.status), h("td", {}, s.narrationMs ? `${(s.narrationMs / 1000).toFixed(1)} s` : "–"), h("td", {}, s.recordingMs ? `${(s.recordingMs / 1000).toFixed(1)} s` : "–")))),
+  ]);
+  update("changes", changes, run.changeLog, (d) => [
+    h("h2", {}, "Changes you made"),
+    d.length ? h("table", {}, ...d.map((c) => h("tr", {}, h("td", {}, c.point), h("td", {}, c.change.type), h("td", {}, c.affectedScenes.join(", ") || "assembly only")))) : h("p", { class: "note" }, "None yet."),
+  ]);
+  const text = lines.join("\n");
+  if (log.textContent !== text) {
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 20;
+    log.textContent = text;
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
 };
+// The banner shows run-level status (stopped runs get a Resume button).
+await statusBanner(null, render);
 await render();
 setInterval(render, 4000);

@@ -60,6 +60,8 @@ export const RunStateSchema = z.object({
     .array(z.object({ point: z.string(), change: ChangeSchema, at: z.string(), affectedScenes: z.array(z.string()), resetSteps: z.array(z.string()) }))
     .default([]),
   preferences: PreferencesSchema.default({}),
+  // The brief choices the current storyboard was planned with (set by the direct step).
+  plannedPreferences: PreferencesSchema.optional(),
   styleRequest: z.string().optional(),
   replanRequest: z.string().optional(),
   interactive: z.boolean().default(false),

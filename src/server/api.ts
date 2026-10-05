@@ -1,6 +1,7 @@
 // The one layer between the website and the pipeline (docs/M4-spec.md "API").
 // Pages only call these functions through HTTP; nothing in web/ touches run
 // files directly. Keeping all of it here lets the UI be replaced later.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -18,7 +19,20 @@ import { REPO_ROOT } from "../util/env.js";
 import { runOk } from "../util/proc.js";
 import { runAgent } from "../agents/runAgent.js";
 import { runAuto, WaitingForUser } from "../pipeline/auto.js";
-import { applyChange, canApprove, ChangeError, reopenReview, replanForBrief } from "../pipeline/changes.js";
+import {
+  applyChange,
+  canApprove,
+  ChangeError,
+  currentStep,
+  pointStatus,
+  reopenReview,
+  replanForBrief,
+  resetForAssetChange,
+  runStatus,
+  type RunnerStatus,
+} from "../pipeline/changes.js";
+import { guardCommand, runCommand, readSecrets } from "../tools/shell/index.js";
+import { DeploymentSchema, type Preferences } from "../schemas/index.js";
 import { RunStateSchema, StateStore, type RunState } from "../pipeline/state.js";
 import { RUNS_DIR, defaultRunId } from "../pipeline/run.js";
 import { assemblyLayout } from "../tools/compose/scenes.js";
@@ -63,9 +77,41 @@ function start(id: string, projectDir: string): void {
     });
 }
 
-function assertIdle(id: string) {
-  if (runners.get(id)?.status === "running") throw new ApiError(409, "the pipeline is running; wait until it stops at a review point");
+// One request at a time per run, and none while its pipeline runs. The lock is
+// taken synchronously, before the first await, so two requests can never both
+// pass the check (for example an Approve while the Orchestrator is thinking).
+const busy = new Set<string>();
+export async function exclusive<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  if (busy.has(id) || runners.get(id)?.status === "running") {
+    throw new ApiError(409, "DemoPilot is working on this run; wait until it stops at a review point");
+  }
+  busy.add(id);
+  try {
+    return await fn();
+  } finally {
+    busy.delete(id);
+  }
 }
+
+function runnerStatus(id: string): RunnerStatus {
+  const r = runners.get(id);
+  if (r?.status === "running") return "running";
+  if (busy.has(id)) return "thinking";
+  return r?.status ?? null;
+}
+
+// When this server process started and which commit it runs (shown in the page
+// footer, so a server older than the code is visible).
+const SERVER = {
+  startedAt: new Date().toISOString(),
+  commit: (() => {
+    try {
+      return execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "--short", "HEAD"]).toString().trim();
+    } catch {
+      return "unknown";
+    }
+  })(),
+};
 
 // ---- runs ----
 
@@ -74,7 +120,7 @@ export async function listRuns() {
   for (const d of (await fs.readdir(RUNS_DIR, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory())) {
     const st = await readState(d.name).catch(() => null);
     if (!st || st.kind !== "auto") continue;
-    out.push({ runId: st.runId, project: st.fixtureDir, updatedAt: st.updatedAt, waiting: st.waiting ?? null, runner: runners.get(st.runId)?.status ?? null, hasFinal: !!st.outputs.final });
+    out.push({ runId: st.runId, project: st.fixtureDir, updatedAt: st.updatedAt, waiting: st.waiting ?? null, status: runStatus(st, runnerStatus(st.runId)), hasFinal: !!st.outputs.final });
   }
   return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
@@ -115,13 +161,19 @@ export async function getRun(id: string) {
     narrationMs: s.narration?.durationMs ?? null,
     recordingMs: s.recording?.durationMs ?? null,
   }));
+  const status = runStatus(st, runnerStatus(id));
   return {
     runId: st.runId,
     project: st.fixtureDir,
+    status,
+    currentStep: currentStep(st),
+    points: Object.fromEntries(REVIEW_POINTS.map((p) => [p, pointStatus(st, p, status)])),
     steps: (st.stepOrder ?? Object.keys(st.steps)).map((n) => ({ name: n, ...st.steps[n] })),
     reviews: st.reviews,
     waiting: st.waiting ?? null,
-    runner: runner ? { status: runner.status, error: runner.error ?? null } : null,
+    runner: runner ? { status: runnerStatus(id), error: runner.error ?? null } : null,
+    deployment: await readJsonOr(path.join(runDirOf(id), "deployment.json"), null).then((d) => (d ? { url: (d as { url: string }).url } : null)),
+    server: SERVER,
     scenes,
     preferences: st.preferences,
     changeLog: st.changeLog,
@@ -135,10 +187,11 @@ export async function getLog(id: string, lines = 60) {
 }
 
 export async function resume(id: string) {
-  assertIdle(id);
-  const st = await readState(id);
-  start(id, st.fixtureDir);
-  return { ok: true };
+  return exclusive(id, async () => {
+    const st = await readState(id);
+    start(id, st.fixtureDir);
+    return { ok: true };
+  });
 }
 
 // ---- review pages ----
@@ -151,14 +204,15 @@ export async function getReview(id: string, point: string) {
   if (!(REVIEW_POINTS as readonly string[]).includes(point)) throw new ApiError(404, `unknown review point ${point}`);
   const dir = runDirOf(id);
   const st = await readState(id);
-  const base = { point, status: st.reviews[point]?.status ?? "not reached", waiting: st.waiting === point };
+  const run = runStatus(st, runnerStatus(id));
+  const base = { point, status: pointStatus(st, point, run), runStatus: run, currentStep: currentStep(st), waiting: st.waiting === point };
   const storyboard = await readJsonOr<Storyboard | null>(path.join(dir, "storyboard.json"), null);
   const sceneList = storyboard ? [...storyboard.scenes].sort((a, b) => a.order - b.order) : [];
   switch (point as ReviewPoint) {
     case "review-brief": {
       const brief = await readJsonOr(path.join(dir, "brief.json"), null);
       const assets = await readJsonOr<{ images: { id: string; path: string; source: string }[] } | null>(path.join(dir, "assets.json"), null);
-      return { ...base, brief, assets, preferences: st.preferences, planned: await isPlanned(id) };
+      return { ...base, brief, assets, preferences: st.preferences, plannedPreferences: st.plannedPreferences ?? {}, planned: await isPlanned(id) };
     }
     case "review-storyboard": {
       const style = await readJsonOr(path.join(dir, "style.json"), null);
@@ -222,16 +276,18 @@ const exists = (p: string) => fs.stat(p).then(() => true, () => false);
 
 // ---- changes ----
 
+// Applies changes and the review decision in one state write.
 // "approve": the user approves this review point (with these edits).
 // "reopen": the user changed something on this page without approving; the
 // run comes back to this review point with fresh data.
-async function applyChanges(id: string, point: string, changes: Change[], mode: "approve" | "reopen") {
+async function applyChanges(id: string, point: string, changes: Change[], mode: "approve" | "reopen", preferences?: Preferences) {
   const dir = runDirOf(id);
   const store = await StateStore.open(dir, () => {
     throw new ApiError(404, "run not found");
   });
   let storyboard = changes.length ? StoryboardSchema.parse(JSON.parse(await fs.readFile(path.join(dir, "storyboard.json"), "utf8"))) : null;
   const applied = [];
+  const deleteFiles: string[] = [];
   for (const change of changes) {
     let r;
     try {
@@ -242,16 +298,12 @@ async function applyChanges(id: string, point: string, changes: Change[], mode: 
     }
     store.state = r.state;
     storyboard = r.storyboard;
-    for (const f of r.deleteFiles) await fs.rm(path.join(dir, f), { force: true });
-    if (change.type === "replan") {
-      // Keep the old scene files out of the way of the new plan.
-      await fs.rename(path.join(dir, "scenes"), path.join(dir, `scenes-replaced-${Date.now()}`)).catch(() => {});
-    }
+    deleteFiles.push(...r.deleteFiles);
     const entry = { point, change, at: new Date().toISOString(), affectedScenes: r.affectedScenes, resetSteps: r.resetSteps };
     store.state.changeLog.push(entry);
     applied.push(entry);
   }
-  if (storyboard) await fs.writeFile(path.join(dir, "storyboard.json"), JSON.stringify(storyboard, null, 2));
+  if (preferences) store.state.preferences = { ...store.state.preferences, ...preferences };
   // Decided after the changes, which may have reset this review point too.
   if (mode === "approve") {
     store.state.reviews[point] = { status: "approved", at: new Date().toISOString() };
@@ -259,8 +311,11 @@ async function applyChanges(id: string, point: string, changes: Change[], mode: 
   } else {
     store.state = reopenReview(store.state, point);
   }
+  // Nothing is written until every change was valid.
+  if (storyboard) await fs.writeFile(path.join(dir, "storyboard.json"), JSON.stringify(storyboard, null, 2));
+  for (const f of deleteFiles) await fs.rm(path.join(dir, f), { force: true });
   await store.save();
-  return applied;
+  return { applied, resetSteps: [...new Set(applied.flatMap((a) => a.resetSteps))] };
 }
 
 export const ApproveSchema = z.object({
@@ -271,24 +326,30 @@ export const ApproveSchema = z.object({
 // Approve a review point, optionally with direct edits, and continue the run.
 export async function approve(id: string, point: string, body: unknown) {
   if (!(REVIEW_POINTS as readonly string[]).includes(point)) throw new ApiError(404, `unknown review point ${point}`);
-  assertIdle(id);
   const b = ApproveSchema.parse(body ?? {});
-  const before = await readState(id);
-  if (!canApprove(before, point)) {
-    throw new ApiError(409, `the run has not reached ${point} yet; it is ${before.waiting ? `waiting at ${before.waiting}` : "still working"}`);
+  return exclusive(id, async () => {
+    const before = await readState(id);
+    assertReached(before, point);
+    const changes = [...b.changes];
+    if (b.preferences && point === "review-brief") {
+      // Compare with the choices the current storyboard was planned with, not
+      // with the last saved choices: saved choices may never have been planned.
+      const next = { ...before.preferences, ...b.preferences };
+      const replan = replanForBrief(before.plannedPreferences ?? {}, next, await isPlanned(id));
+      if (replan) changes.unshift(replan);
+    }
+    const r = await applyChanges(id, point, changes, "approve", b.preferences);
+    // Anything to do? Approving the point the run waits at always continues it.
+    const continues = before.waiting === point || r.resetSteps.length > 0;
+    if (continues) start(id, before.fixtureDir);
+    return { ...r, continues };
+  });
+}
+
+function assertReached(st: RunState, point: string) {
+  if (!canApprove(st, point)) {
+    throw new ApiError(409, `the run has not reached ${point} yet; it is ${st.waiting ? `waiting at ${st.waiting}` : "still working"}`);
   }
-  const changes = [...b.changes];
-  if (b.preferences) {
-    // New brief choices after the storyboard exists mean planning again.
-    const replan = point === "review-brief" ? replanForBrief(before.preferences, b.preferences, await isPlanned(id)) : null;
-    if (replan) changes.unshift(replan);
-    const store = await StateStore.open(runDirOf(id), () => StateStore.fresh(id, "", "auto"));
-    store.state.preferences = { ...store.state.preferences, ...b.preferences };
-    await store.save();
-  }
-  const applied = await applyChanges(id, point, changes, "approve");
-  start(id, before.fixtureDir);
-  return { applied };
 }
 
 // The Director has written a storyboard for this run.
@@ -297,15 +358,18 @@ async function isPlanned(id: string): Promise<boolean> {
   return st.steps.direct?.status === "done" || (await exists(path.join(runDirOf(id), "storyboard.json")));
 }
 
-// Direct edits (or an image upload) without approving: the run redoes what
-// changed and comes back to this review point with fresh data.
+// Direct edits without approving: the run redoes what changed and comes back
+// to this review point with fresh data.
 export async function edit(id: string, point: string, body: unknown) {
-  assertIdle(id);
+  if (!(REVIEW_POINTS as readonly string[]).includes(point)) throw new ApiError(404, `unknown review point ${point}`);
   const b = ApproveSchema.parse(body ?? {});
-  const applied = await applyChanges(id, point, b.changes, "reopen");
-  const st = await readState(id);
-  start(id, st.fixtureDir);
-  return { applied };
+  return exclusive(id, async () => {
+    const st = await readState(id);
+    assertReached(st, point);
+    const r = await applyChanges(id, point, b.changes, "reopen");
+    start(id, st.fixtureDir);
+    return { ...r, continues: true };
+  });
 }
 
 export const OrchestratorOutputSchema = z.object({ summary: z.string(), changes: z.array(ChangeSchema) });
@@ -313,10 +377,14 @@ export const FeedbackSchema = z.object({ point: z.enum(REVIEW_POINTS), sceneId: 
 
 // Text feedback -> Orchestrator -> changes -> redo.
 export async function feedback(id: string, body: unknown) {
-  assertIdle(id);
   const b = FeedbackSchema.parse(body);
+  return exclusive(id, () => feedbackLocked(id, b));
+}
+
+async function feedbackLocked(id: string, b: z.infer<typeof FeedbackSchema>) {
   const dir = runDirOf(id);
   const st = await readState(id);
+  assertReached(st, b.point);
   const storyboard = await readJsonOr<Storyboard | null>(path.join(dir, "storyboard.json"), null);
   const issues: Record<string, unknown> = {};
   for (const s of storyboard?.scenes ?? []) {
@@ -346,7 +414,7 @@ export async function feedback(id: string, body: unknown) {
   });
   const applied = await applyChanges(id, b.point, r.output.changes, "reopen");
   start(id, st.fixtureDir);
-  return { summary: r.output.summary, applied, costUsd: r.costUsd };
+  return { summary: r.output.summary, ...applied, continues: true, costUsd: r.costUsd };
 }
 
 export const UploadSchema = z.object({
@@ -354,40 +422,72 @@ export const UploadSchema = z.object({
   dataBase64: z.string().min(1),
   replaceAssetId: z.string().optional(),
   purpose: z.string().optional(),
+  // The review page the user is on; the run comes back to it after re-rendering.
+  point: z.enum(REVIEW_POINTS).default("review-storyboard"),
 });
 
 // Upload a new image or replace one in the asset list. Scenes that use the
 // image get a new clip (the image's content is part of the clip's hash).
 export async function uploadAsset(id: string, body: unknown) {
-  assertIdle(id);
   const b = UploadSchema.parse(body);
-  const dir = runDirOf(id);
-  const data = Buffer.from(b.dataBase64, "base64");
-  if (data.length > 20 * 1024 * 1024) throw new ApiError(413, "image too large (20 MB max)");
-  const rel = path.join("uploads", `${Date.now()}-${b.name}`);
-  await fs.mkdir(path.join(dir, "uploads"), { recursive: true });
-  await fs.writeFile(path.join(dir, rel), data);
-  const assets = AssetListSchema.parse(JSON.parse(await fs.readFile(path.join(dir, "assets.json"), "utf8")));
-  let assetId: string;
-  if (b.replaceAssetId) {
-    const a = assets.images.find((i) => i.id === b.replaceAssetId);
-    if (!a) throw new ApiError(404, `unknown asset ${b.replaceAssetId}`);
-    a.path = rel;
-    a.source = "user";
-    assetId = a.id;
-  } else {
-    assetId = `user-${path.basename(b.name, path.extname(b.name)).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now() % 100000}`;
-    assets.images.push({ id: assetId, path: rel, source: "user", purpose: b.purpose ?? "uploaded by the user" });
-  }
-  await fs.writeFile(path.join(dir, "assets.json"), JSON.stringify(assets, null, 2));
-  // Re-render what uses images (clips are cached, so only affected scenes change).
-  const store = await StateStore.open(dir, () => StateStore.fresh(id, "", "auto"));
-  for (const n of (store.state.stepOrder ?? []).slice((store.state.stepOrder ?? []).indexOf("scenes"))) {
-    if (store.state.steps[n]?.status === "done") store.state.steps[n] = { status: "pending", attempts: 0 };
-    if (n.startsWith("review-") && store.state.reviews[n]?.status === "approved" && n !== "review-storyboard") store.state.reviews[n] = { status: "pending" };
-  }
-  await store.save();
-  return { assetId, url: mediaUrl(id, rel) };
+  return exclusive(id, async () => {
+    const dir = runDirOf(id);
+    const st = await readState(id);
+    assertReached(st, b.point);
+    const data = Buffer.from(b.dataBase64, "base64");
+    if (data.length > 20 * 1024 * 1024) throw new ApiError(413, "image too large (20 MB max)");
+    const assets = AssetListSchema.parse(JSON.parse(await fs.readFile(path.join(dir, "assets.json"), "utf8")));
+    const target = b.replaceAssetId ? assets.images.find((i) => i.id === b.replaceAssetId) : null;
+    if (b.replaceAssetId && !target) throw new ApiError(404, `unknown asset ${b.replaceAssetId}`);
+    const rel = path.join("uploads", `${Date.now()}-${b.name}`);
+    await fs.mkdir(path.join(dir, "uploads"), { recursive: true });
+    await fs.writeFile(path.join(dir, rel), data);
+    let assetId: string;
+    if (target) {
+      target.path = rel;
+      target.source = "user";
+      assetId = target.id;
+    } else {
+      assetId = `user-${path.basename(b.name, path.extname(b.name)).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now() % 100000}`;
+      assets.images.push({ id: assetId, path: rel, source: "user", purpose: b.purpose ?? "uploaded by the user" });
+    }
+    await fs.writeFile(path.join(dir, "assets.json"), JSON.stringify(assets, null, 2));
+    // Same path as other edits: re-render (untouched clips hit the cache) and
+    // come back to the page the user is on.
+    const store = await StateStore.open(dir, () => StateStore.fresh(id, "", "auto"));
+    const reset = resetForAssetChange(store.state);
+    store.state = reopenReview(reset.state, b.point);
+    await store.save();
+    start(id, st.fixtureDir);
+    return { assetId, url: mediaUrl(id, rel), resetSteps: reset.resetSteps, continues: true };
+  });
+}
+
+// Stops the app the Deployer started, with the stop commands it recorded.
+// Commands go through the same guard as the Deployer's own shell.
+export async function stopDeployment(id: string) {
+  return exclusive(id, async () => {
+    const dir = runDirOf(id);
+    const st = await readState(id);
+    const d = DeploymentSchema.parse(await readJsonOr(path.join(dir, "deployment.json"), null).then((x) => {
+      if (!x) throw new ApiError(404, "this run has no deployment");
+      return x;
+    }));
+    const commands = [...new Set(d.services.map((s) => s.stop).filter((c): c is string => !!c))];
+    if (!commands.length) throw new ApiError(400, "the deployment has no stop commands");
+    const ctx = { projectDir: st.fixtureDir, workDir: path.join(dir, "deploy"), secrets: readSecrets([path.join(st.fixtureDir, ".env"), path.join(REPO_ROOT, ".env")]) };
+    const results = [];
+    for (const c of commands) {
+      const g = guardCommand(c);
+      if (!g.allowed) {
+        results.push({ command: c, ok: false, output: `blocked: ${g.reason}` });
+        continue;
+      }
+      const r = await runCommand(ctx, c, st.fixtureDir, 300);
+      results.push({ command: c, ok: r.exitCode === 0, output: r.output.slice(-2000) });
+    }
+    return { results };
+  });
 }
 
 // Absolute path of a media file inside a run directory (for the HTTP layer).
@@ -395,5 +495,8 @@ export function mediaPath(id: string, rel: string): string {
   const dir = runDirOf(id);
   const abs = path.resolve(dir, rel);
   if (!abs.startsWith(dir + path.sep)) throw new ApiError(403, "outside the run directory");
+  // Login state, deployment files and source backups are never needed by a page.
+  const top = path.relative(dir, abs).split(path.sep)[0];
+  if (["auth", "deploy", "source-backup", "work", "agents"].includes(top)) throw new ApiError(403, "not available");
   return abs;
 }

@@ -34,6 +34,6 @@ else
   list.append(
     h("table", {},
       h("tr", {}, h("th", {}, "Run"), h("th", {}, "Project"), h("th", {}, "State"), h("th", {}, "Updated")),
-      ...runs.map((r) => h("tr", {}, h("td", {}, h("a", { href: `run.html?id=${r.runId}` }, r.runId)), h("td", {}, r.project), h("td", {}, r.waiting ? `waiting at ${r.waiting}` : r.runner ?? (r.hasFinal ? "finished" : "stopped")), h("td", {}, new Date(r.updatedAt).toLocaleString()))),
+      ...runs.map((r) => h("tr", {}, h("td", {}, h("a", { href: `run.html?id=${r.runId}` }, r.runId)), h("td", {}, r.project), h("td", {}, r.waiting ? `waiting at ${r.waiting}` : r.status), h("td", {}, new Date(r.updatedAt).toLocaleString()))),
     ),
   );

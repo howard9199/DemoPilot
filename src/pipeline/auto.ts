@@ -36,6 +36,7 @@ import { diffSource, restoreSource, snapshotSource, type SourceSnapshot } from "
 import { StateStore } from "./state.js";
 import { exportFinal, makeRunContext, readJson, StopRequested, WaitingForUser, type RunContext } from "./produce.js";
 import { produceVideoM3, type ReviewRequest } from "./produce3.js";
+import { DEFAULT_TARGET_DURATION_S } from "./changes.js";
 import { renderSceneStills, type SceneInput } from "../tools/compose/scenes.js";
 import { defaultRunId, RUNS_DIR, runPreflight } from "./run.js";
 
@@ -112,6 +113,16 @@ export function motionOutputIssues(out: z.infer<typeof MotionDesignerOutputSchem
   return issues;
 }
 
+// The storyboard must also match the length the user chose (within 15%).
+export function directorSchemaFor(targetS: number) {
+  return DirectorStoryboardSchema.superRefine((sb, ctx) => {
+    const total = sb.scenes.reduce((a, s) => a + s.estimatedDurationS, 0);
+    if (Math.abs(total - targetS) / targetS > 0.15) {
+      ctx.addIssue({ code: "custom", path: ["scenes"], message: `scene durations add up to ${total} s, but the user asked for about ${targetS} s (within 15%)` });
+    }
+  });
+}
+
 const ReviewerOutputSchema = ReviewResultSchema.omit({ stage: true, sceneId: true });
 
 export const OperatorOutputSchema = z.object({
@@ -146,7 +157,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
     store.state.preferences.targetDurationS = opts.targetDurationS;
     await store.save();
   }
-  const targetDurationS = () => store.state.preferences.targetDurationS ?? 45;
+  const targetDurationS = () => store.state.preferences.targetDurationS ?? DEFAULT_TARGET_DURATION_S;
 
   // A user review point: auto-approved outside the website; otherwise the run
   // pauses here (after preparing what the page shows) until the user approves.
@@ -300,7 +311,7 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
             `Project brief:\n${JSON.stringify(brief, null, 2)}`,
             `Asset list:\n${JSON.stringify(assets, null, 2)}`,
           ].join("\n\n"),
-          outputSchema: DirectorStoryboardSchema,
+          outputSchema: directorSchemaFor(targetDurationS()),
           builtinTools: ["Read"],
           mcpServers: { browser: browserServer(session) },
           cwd: path.join(runDir, "work", "director"),
@@ -312,8 +323,13 @@ export async function runAuto(opts: AutoOptions): Promise<{ runDir: string; fina
         await log(`  director: ${r.output.scenes.length} scenes, ${used.length} browser actions while exploring, $${r.costUsd.toFixed(2)}, ${r.turns} turns`);
         if (used.length === 0) throw new Error("the Director did not explore the product before writing the storyboard");
         delete store.state.replanRequest;
+        // The storyboard now matches these choices (the brief review compares against them).
+        store.state.plannedPreferences = { ...store.state.preferences };
         // M2 has no review UI: the plan is approved automatically.
         const sb: Storyboard = { ...r.output, scenes: r.output.scenes.map((s) => ({ ...s, status: "approved" as const })) };
+        // A re-plan: move the previous plan's scene files away only now that a new
+        // storyboard exists, so a failed Director leaves the old plan intact.
+        if (await fs.stat(scenesDir).then(() => true, () => false)) await fs.rename(scenesDir, path.join(runDir, `scenes-replaced-${Date.now()}`));
         await writeJson(path.join(runDir, "storyboard.json"), sb);
         for (const s of sb.scenes) {
           store.state.scenes[s.id] = { status: "approved" };

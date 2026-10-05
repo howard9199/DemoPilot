@@ -47,6 +47,9 @@ docker build -t demopilot-render:1 -f docker/render.Dockerfile docker
 
 # Website with the five review points (M4): http://127.0.0.1:4317/
 ./bin/demopilot.mjs serve [--port 4317]
+# While changing DemoPilot's code: restarts on save (and stops a running
+# pipeline, which you resume from the page). The footer shows the server's commit.
+pnpm serve:dev
 
 # Resume an interrupted run: run again with the same id
 ./bin/demopilot.mjs run fixtures/badmintongpt --run-id <id>

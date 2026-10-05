@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { h, header, runId, statusBanner, approveButton, feedbackForm, words } from "./common.js";
+import { h, header, runId, statusBanner, approveButton, feedbackForm, words, flash, refreshStatus } from "./common.js";
 
 const POINT = "review-storyboard";
 header(POINT);
@@ -65,21 +65,31 @@ const load = async () => {
   const palette = r.style ? Object.entries(r.style.palette).map(([k, v]) => h("span", { title: `${k} ${v}` }, h("span", { class: "swatch", style: `background:${v}` }))) : [];
   const fileInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/svg+xml,image/webp" });
   const replaceSel = h("select", {}, h("option", { value: "" }, "Add as a new image"), ...(r.assets?.images ?? []).map((i) => h("option", { value: i.id }, `Replace ${i.id}`)));
-  const upOut = h("span", { class: "note" });
-  let uploaded = false;
   const upload = async () => {
     const file = fileInput.files[0];
     if (!file) return;
     const data = btoa(new Uint8Array(await file.arrayBuffer()).reduce((s, b) => s + String.fromCharCode(b), ""));
     try {
-      const res = await api.uploadAsset(runId, { name: file.name.replace(/[^\w.-]/g, "_"), dataBase64: data, replaceAssetId: replaceSel.value || undefined });
-      uploaded = true;
-      upOut.textContent = `Uploaded as ${res.assetId}. Save or approve to use it.`;
+      const res = await api.uploadAsset(runId, { name: file.name.replace(/[^\w.-]/g, "_"), dataBase64: data, replaceAssetId: replaceSel.value || undefined, point: POINT });
+      flash(`Uploaded as ${res.assetId}. DemoPilot re-renders the scenes that use it and comes back to this page.`, "ok");
+      dirty = false;
+      await refreshStatus();
     } catch (e) {
-      upOut.textContent = `Error: ${e.message}`;
+      flash(`Error: ${e.message}`, "bad");
     }
   };
-  const saveOut = h("span", { class: "note" });
+  const save = async () => {
+    try {
+      const c = changes();
+      if (!c.length) return flash("No edits to save.");
+      const res = await api.edit(runId, POINT, { changes: c });
+      dirty = false;
+      flash(`Saved ${res.applied.length} edit(s). DemoPilot redoes what changed and comes back to this page with refreshed previews.`, "ok");
+      await refreshStatus();
+    } catch (e) {
+      flash(`Error: ${e.message}`, "bad");
+    }
+  };
 
   app.replaceChildren(
     h("section", { class: "card" }, h("h2", {}, "Scenes"), h("p", { class: "note" }, "Edit narration, on-screen text and steps directly; reorder or remove scenes. Only the scenes you change are redone."),
@@ -87,12 +97,25 @@ const load = async () => {
     h("section", { class: "card" }, h("h2", {}, "Visual style"), r.style ? h("div", {}, ...palette, h("span", { class: "note" }, ` Fonts: ${r.style.fonts.heading} / ${r.style.fonts.body} · transition: ${r.style.motion.transition} · titles: ${r.style.motion.titleIn}`)) : h("p", { class: "note" }, "Not designed yet."),
       h("p", { class: "note" }, "To change the style, describe it in the feedback box below (for example: “use a lighter background”).")),
     h("section", { class: "card" }, h("h2", {}, "Images"), h("div", { class: "grid" }, ...(r.assets?.images ?? []).map((i) => h("div", {}, h("b", {}, i.id), h("div", { class: "note" }, `${i.source}: ${i.purpose}`)))),
-      h("div", { class: "row" }, fileInput, replaceSel, h("button", { onclick: upload }, "Upload")), upOut),
-    h("div", { class: "actions" },
-      h("button", { onclick: async () => { try { const c = changes(); if (!c.length && !uploaded) { saveOut.textContent = "No edits."; return; } const res = await api.edit(runId, POINT, { changes: c }); uploaded = false; saveOut.textContent = `Saved ${res.applied.length} edit(s); DemoPilot will come back to this page with refreshed previews.`; } catch (e) { saveOut.textContent = `Error: ${e.message}`; } } }, "Save edits and refresh previews"), saveOut),
+      h("div", { class: "row" }, fileInput, replaceSel, h("button", { "data-action": "upload", onclick: upload }, "Upload"))),
+    h("div", { class: "actions" }, h("button", { "data-action": "save", onclick: save }, "Save edits and refresh previews")),
     approveButton(POINT, () => ({ changes: changes() }), "Approve (with my edits) and continue"),
     feedbackForm(POINT, r.scenes.map((s) => s.id)),
   );
 };
-await statusBanner(POINT, load);
+// Unsaved edits are never thrown away by an automatic reload.
+let dirty = false;
+app.addEventListener("input", () => (dirty = true));
+app.addEventListener("click", (e) => {
+  if (e.target.closest("button")?.textContent.match(/^[↑↓]$|^Remove$/)) dirty = true;
+});
+const reload = async () => {
+  dirty = false;
+  flash("");
+  await load();
+};
+await statusBanner(POINT, async () => {
+  if (!dirty) return reload();
+  flash("This page has new data. Reloading discards your unsaved edits.", "", h("button", { onclick: reload }, "Reload"));
+});
 await load();

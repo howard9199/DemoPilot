@@ -152,20 +152,46 @@ export function needsRerecord(prevNarrationMs: number | undefined, newNarrationM
 
 // ---- review points (docs/M4-spec.md) ----
 
-// Brief choices that change what the video is about.
-export function briefChoicesChanged(prev: Preferences, next: Preferences): string[] {
-  const norm = (v: unknown) => JSON.stringify(Array.isArray(v) ? [...v].sort() : (v ?? null));
-  const keys: (keyof Preferences)[] = ["featureIds", "customFeatures", "audience", "targetDurationS", "notes"];
-  return keys.filter((k) => k in next && norm(next[k]) !== norm(prev[k]));
+// Default video length when the user has not chosen one (also used by auto.ts).
+export const DEFAULT_TARGET_DURATION_S = 45;
+
+// Brief choices with "not set" and "the default" made equal, so an untouched
+// form never looks like a change. featureIds stays null when unset: that means
+// "the Director decides", which differs from an explicit list.
+export function normalizeBrief(p: Preferences) {
+  const text = (v?: string) => (v ?? "").trim();
+  return {
+    featureIds: p.featureIds ? [...p.featureIds].sort() : null,
+    customFeatures: [...(p.customFeatures ?? [])].map((c) => c.trim()).sort(),
+    audience: text(p.audience),
+    targetDurationS: p.targetDurationS ?? DEFAULT_TARGET_DURATION_S,
+    notes: text(p.notes),
+  };
 }
 
-// A re-plan when brief choices change after the storyboard was already written;
-// null when nothing needs to be redone (no plan yet, or nothing changed).
-export function replanForBrief(prev: Preferences, next: Preferences, planned: boolean): Change | null {
-  if (!planned) return null;
-  const changed = briefChoicesChanged(prev, next);
+// Brief choices that differ between what the storyboard was planned with and the new choices.
+export function briefChoicesChanged(planned: Preferences, next: Preferences): string[] {
+  const a = normalizeBrief(planned);
+  const b = normalizeBrief(next);
+  return (Object.keys(a) as (keyof typeof a)[]).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+}
+
+// A re-plan when the choices differ from the ones the current storyboard was
+// planned with; null when there is no storyboard yet or nothing differs.
+// `planned` choices come from state.plannedPreferences (runs from before that
+// field existed were planned with the defaults, i.e. {}).
+export function replanForBrief(planned: Preferences, next: Preferences, hasStoryboard: boolean): Change | null {
+  if (!hasStoryboard) return null;
+  const changed = briefChoicesChanged(planned, next);
   if (!changed.length) return null;
   return { type: "replan", instructions: `The user changed the brief choices (${changed.join(", ")}). Plan the video again for the new choices.` };
+}
+
+// Upload or replacement of an image: clips that use it get a new hash, so the
+// scenes step and everything after it run again (untouched clips hit the cache).
+export function resetForAssetChange(stateIn: RunState): { state: RunState; resetSteps: string[] } {
+  const state = clone(stateIn);
+  return { state, resetSteps: resetFrom(state, "scenes") };
 }
 
 // Makes a review point wait for the user again (after edits or feedback on it),
@@ -181,4 +207,39 @@ export function reopenReview(state: RunState, point: string): RunState {
 // point was reached before (its step ran or was approved).
 export function canApprove(state: RunState, point: string): boolean {
   return state.waiting === point || state.steps[point]?.status === "done" || state.reviews[point]?.status === "approved";
+}
+
+// ---- status shown on the website ----
+
+export type RunnerStatus = "running" | "thinking" | "waiting" | "failed" | "done" | null;
+export type RunStatus = "running" | "thinking" | "waiting" | "failed" | "done" | "stopped";
+export type PointStatus = "waiting" | "approved" | "updating" | "outdated" | "not-reached";
+
+// What the run is doing, derived from the state file and the in-memory runner
+// (the runner is gone after a server restart, so "stopped" covers that case).
+export function runStatus(state: RunState, runner: RunnerStatus): RunStatus {
+  if (runner === "running" || runner === "thinking") return runner;
+  if (runner === "failed") return "failed";
+  if (state.waiting) return "waiting";
+  const order = state.stepOrder ?? Object.keys(state.steps);
+  if (order.every((n) => state.steps[n]?.status === "done")) return "done";
+  return "stopped";
+}
+
+// One review point's status. A point is "updating" when it was reached before
+// and its step is pending again while the pipeline works towards it, and
+// "outdated" when that happens but nothing is running.
+export function pointStatus(state: RunState, point: string, run: RunStatus): PointStatus {
+  const step = state.steps[point]?.status;
+  const reached = !!state.reviews[point];
+  if (state.waiting === point && run === "waiting") return "waiting";
+  if (step === "done" && state.reviews[point]?.status === "approved") return "approved";
+  if (reached && step !== "done") return run === "running" || run === "thinking" ? "updating" : state.waiting === point ? "waiting" : "outdated";
+  return "not-reached";
+}
+
+// The step the pipeline is working on, if any.
+export function currentStep(state: RunState): string | null {
+  const order = state.stepOrder ?? Object.keys(state.steps);
+  return order.find((n) => state.steps[n]?.status === "running") ?? null;
 }
