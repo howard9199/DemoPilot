@@ -29,11 +29,9 @@ plain words.
 
 ## Demo
 
-<p align="center">
-  <a href="docs/assets/demo.mp4"><img src="docs/assets/demo-poster.jpg" alt="Watch the 54-second DemoPilot demo video" width="100%"></a>
-</p>
+<video src="https://github.com/user-attachments/assets/dfe137f0-16e4-40ca-a913-c0d936b7d6f2" controls width="100%"></video>
 
-<p align="center"><sub>54 s, 1080p, with voice-over and subtitles. DemoPilot made this video of itself, from this repository.</sub></p>
+<p align="center"><sub>54 s, 1080p, with voice-over and subtitles. DemoPilot made this video of itself, from this repository. <a href="docs/assets/demo.mp4">Download the mp4</a>.</sub></p>
 
 ## Features
 
